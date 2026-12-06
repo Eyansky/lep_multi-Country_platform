@@ -1,18 +1,20 @@
 import os
 from pathlib import Path
 
+from . import env
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.environ.get(
+# Real environment variables take precedence over values in a local .env file.
+env.load_env_file(BASE_DIR / ".env", os.environ)
+
+SECRET_KEY = env.get_str(
+    os.environ,
     "DJANGO_SECRET_KEY",
     "development-only-key-change-before-deployment",
 )
-DEBUG = os.environ.get("DJANGO_DEBUG", "True").lower() == "true"
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
-    if host.strip()
-]
+DEBUG = env.get_bool(os.environ, "DJANGO_DEBUG", default=True)
+ALLOWED_HOSTS = env.get_list(os.environ, "DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -21,6 +23,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "rest_framework",
     "core",
 ]
 
@@ -54,12 +57,7 @@ TEMPLATES = [
 WSGI_APPLICATION = "ve_platform.wsgi.application"
 ASGI_APPLICATION = "ve_platform.asgi.application"
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-    }
-}
+DATABASES = {"default": env.database_config(os.environ, BASE_DIR)}
 
 AUTH_PASSWORD_VALIDATORS = [
     {

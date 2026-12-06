@@ -1,0 +1,98 @@
+from pathlib import Path
+
+import pytest
+from django.core.exceptions import ImproperlyConfigured
+
+from ve_platform import env
+
+
+class TestLoadEnvFile:
+    def test_missing_file_is_ignored(self, tmp_path):
+        environ = {}
+        env.load_env_file(tmp_path / ".env", environ)
+        assert environ == {}
+
+    def test_parses_values_and_skips_comments_and_blank_lines(self, tmp_path):
+        path = tmp_path / ".env"
+        path.write_text(
+            "# local settings\n"
+            "\n"
+            "DJANGO_DEBUG=False\n"
+            ' DATABASE_URL = "postgresql://lep:secret@db:5432/lep" \n'
+            "DJANGO_SECRET_KEY='quoted value'\n"
+            "EMPTY=\n"
+        )
+        environ = {}
+        env.load_env_file(path, environ)
+        assert environ == {
+            "DJANGO_DEBUG": "False",
+            "DATABASE_URL": "postgresql://lep:secret@db:5432/lep",
+            "DJANGO_SECRET_KEY": "quoted value",
+            "EMPTY": "",
+        }
+
+    def test_process_environment_wins_over_file(self, tmp_path):
+        path = tmp_path / ".env"
+        path.write_text("DJANGO_DEBUG=True\n")
+        environ = {"DJANGO_DEBUG": "False"}
+        env.load_env_file(path, environ)
+        assert environ == {"DJANGO_DEBUG": "False"}
+
+    def test_line_without_separator_is_rejected(self, tmp_path):
+        path = tmp_path / ".env"
+        path.write_text("NOT_AN_ASSIGNMENT\n")
+        with pytest.raises(ImproperlyConfigured, match="expected KEY=VALUE"):
+            env.load_env_file(path, {})
+
+
+class TestScalars:
+    def test_get_str_uses_value_or_default(self):
+        assert env.get_str({"NAME": "value"}, "NAME", "default") == "value"
+        assert env.get_str({}, "NAME", "default") == "default"
+
+    @pytest.mark.parametrize("raw", ["1", "true", "True", "YES", " on "])
+    def test_get_bool_true_values(self, raw):
+        assert env.get_bool({"FLAG": raw}, "FLAG", default=False) is True
+
+    @pytest.mark.parametrize("raw", ["0", "false", "False", "no", "OFF"])
+    def test_get_bool_false_values(self, raw):
+        assert env.get_bool({"FLAG": raw}, "FLAG", default=True) is False
+
+    def test_get_bool_default_when_absent(self):
+        assert env.get_bool({}, "FLAG", default=True) is True
+        assert env.get_bool({}, "FLAG", default=False) is False
+
+    @pytest.mark.parametrize("raw", ["", "maybe", "2"])
+    def test_get_bool_rejects_unknown_values(self, raw):
+        with pytest.raises(ImproperlyConfigured, match="FLAG must be a boolean"):
+            env.get_bool({"FLAG": raw}, "FLAG", default=True)
+
+    def test_get_list_strips_and_drops_blank_entries(self):
+        environ = {"HOSTS": " a.example , ,b.example,"}
+        assert env.get_list(environ, "HOSTS", "") == ["a.example", "b.example"]
+
+    def test_get_list_default(self):
+        assert env.get_list({}, "HOSTS", "localhost,127.0.0.1") == [
+            "localhost",
+            "127.0.0.1",
+        ]
+
+
+class TestDatabaseConfig:
+    @pytest.mark.parametrize("environ", [{}, {"DATABASE_URL": "  "}])
+    def test_falls_back_to_local_sqlite(self, environ):
+        config = env.database_config(environ, Path("/srv/app"))
+        assert config["ENGINE"] == "django.db.backends.sqlite3"
+        assert config["NAME"] == "/srv/app/db.sqlite3"
+
+    def test_reads_postgresql_url(self):
+        environ = {"DATABASE_URL": "postgresql://lep:p%40ss@db.internal:5433/lep"}
+        config = env.database_config(environ, Path("/srv/app"))
+        assert config["ENGINE"] == "django.db.backends.postgresql"
+        assert (config["NAME"], config["USER"], config["PASSWORD"]) == (
+            "lep",
+            "lep",
+            "p@ss",
+        )
+        assert (config["HOST"], config["PORT"]) == ("db.internal", 5433)
+        assert config["CONN_HEALTH_CHECKS"] is True
