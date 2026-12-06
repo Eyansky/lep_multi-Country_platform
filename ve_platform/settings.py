@@ -25,6 +25,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "rest_framework",
     "core",
+    "accounts",
 ]
 
 MIDDLEWARE = [
@@ -56,6 +57,9 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "ve_platform.wsgi.application"
 ASGI_APPLICATION = "ve_platform.asgi.application"
+
+# Declared before the first migration; memberships arrive in a later migration.
+AUTH_USER_MODEL = "accounts.User"
 
 DATABASES = {"default": env.database_config(os.environ, BASE_DIR)}
 
