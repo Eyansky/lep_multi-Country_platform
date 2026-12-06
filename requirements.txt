@@ -1,1 +1,7 @@
 Django>=5.2,<5.3
+djangorestframework>=3.16,<3.18
+djangorestframework-simplejwt>=5.5,<6
+drf-spectacular[sidecar]>=0.28,<1
+psycopg[binary]>=3.2,<4
+dj-database-url>=3,<4
+redis>=5,<8

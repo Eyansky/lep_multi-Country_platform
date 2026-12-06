@@ -9,3 +9,6 @@ staticfiles/
 .pytest_cache/
 .coverage
 .DS_Store
+.ruff_cache/
+.coverage.*
+coverage-report.json

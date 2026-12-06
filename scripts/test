@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+export DJANGO_SETTINGS_MODULE=ve_platform.test_settings
+python -m coverage erase
+python -m coverage run manage.py test "$@"
+python -m coverage report
+python -m coverage json -o coverage-report.json
+python scripts/badge.py --check

@@ -1,0 +1,4 @@
+-r requirements.txt
+coverage[toml]>=7.7,<8
+ruff>=0.11,<1
+playwright>=1.50,<2
