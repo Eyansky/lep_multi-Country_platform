@@ -1,0 +1,11 @@
+#!/bin/sh
+# The single test command, run identically locally and in CI.
+# Runs the suite under coverage (statements and branches, fail under 100%),
+# prints missing lines and branches, then verifies the committed badge.
+set -eu
+cd "$(dirname "$0")/.."
+python -m pytest \
+    --cov --cov-report=term-missing:skip-covered \
+    --cov-report=json:coverage-report.json \
+    "$@"
+python scripts/badge.py --check
