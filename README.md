@@ -1,19 +1,24 @@
 # LEP Multi-Country Platform - Starter Project
 
+[![CI](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml)
+[![Coverage](docs/coverage.svg)](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml)
+
 This is a small Django + Bootstrap starter application for the Full-Stack Engineer assessment.
 
 The UI is intentionally minimal. **Visual design is not a major assessment criterion.** Spend your time on architecture, multi-tenancy, database design, API design, security, tests, Git workflow, and technical documentation.
 
 ## 1. Requirements
 
-- Python 3.10+
+- Python 3.12
 - pip
-- SQLite is configured for local development. You may change to PostgreSQL and document the setup.
+- Docker with Compose, for the PostgreSQL 16 database. Without `DATABASE_URL`, the app falls back to a local SQLite file for a quick look.
+
+Pinned versions: Django 5.2.20, Django REST Framework 3.17.2, psycopg 3.3.9 and dj-database-url 3.1.2 (`requirements.txt`). Test tooling is pinned in `requirements-dev.txt`.
 
 ## 2. Run locally
 
 ```bash
-python -m venv .venv
+python3.12 -m venv .venv
 
 # Windows
 .venv\Scripts\activate
@@ -21,7 +26,9 @@ python -m venv .venv
 # macOS/Linux
 source .venv/bin/activate
 
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
+cp .env.example .env              # edit values if needed
+docker compose up -d --wait db    # PostgreSQL 16 on 127.0.0.1:55432
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver
@@ -29,7 +36,50 @@ python manage.py runserver
 
 Open http://127.0.0.1:8000/
 
-The starter includes a basic login page and a placeholder dashboard. Sign in using the superuser account you create.
+The starter includes a basic login page and a placeholder dashboard. Sign in using the superuser account you create. The Django admin is at http://127.0.0.1:8000/admin/.
+
+For a quick look without Docker, remove or comment out `DATABASE_URL` in `.env`. Django then uses `db.sqlite3`.
+
+### Environment variables
+
+Settings read their values from the process environment through small functions in `ve_platform/env.py`.
+
+- **Host process:** at start-up Django loads `.env` from the project root. A variable that is already set in the environment (your shell, CI or a container) takes precedence over the file.
+- **Containers:** Docker Compose reads the same `.env` file and passes `POSTGRES_PASSWORD` to the PostgreSQL container.
+- **CI:** the workflow sets the values directly. It doesn't use a `.env` file.
+
+`.env` is git-ignored. Never commit real secrets.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | local SQLite file | Database URL, e.g. `postgresql://lep:lep_local@127.0.0.1:55432/lep`. URL-encode special characters in the password. |
+| `DJANGO_SECRET_KEY` | development-only key | Signing key. Set a unique, secret value for any shared environment. |
+| `DJANGO_DEBUG` | `True` | `true/false`, `1/0`, `yes/no` or `on/off`. Any other value stops start-up with an error. |
+| `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated host names. Blank entries are ignored. |
+| `POSTGRES_PASSWORD` | none (required by Compose) | Password for the Compose PostgreSQL container. It must match the password in `DATABASE_URL`. |
+
+Further variables are documented here when the features that use them are implemented.
+
+### Tests and coverage
+
+Run the same command that CI runs:
+
+```bash
+scripts/test
+```
+
+It runs the pytest suite under coverage.py with branch measurement and prints any missing lines and branches. It fails if total statement and branch coverage of first-party Python drops below **100%**, or if the committed badge (`docs/coverage.svg`) no longer matches the measured total. After a change in coverage, regenerate the badge with `python scripts/badge.py` and commit it. The test header shows which database backend the suite used. With `DATABASE_URL` set, that's PostgreSQL.
+
+Coverage discovers files from disk (`source = ["."]`), so a module that no test imports still counts as 0%. The only exclusions are configured in `pyproject.toml`:
+
+- test modules, `conftest.py` and `ve_platform/test_settings.py`. These are the measuring code.
+- `.venv/` and `.local/`. These hold third-party packages and private local files.
+
+Migrations are measured. Generated migrations run in full when the test database is built, and any handwritten migration logic must be tested.
+
+CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection and `scripts/test`.
+
+Coverage baseline: the unmodified starter (`bf66fa2`) measured 82% statement and branch coverage, excluding tests. The dashboard view, `asgi.py` and `wsgi.py` were never executed.
 
 ## 3. What is already provided
 
@@ -39,7 +89,7 @@ The starter includes a basic login page and a placeholder dashboard. Sign in usi
 - Placeholder dashboard with illustrative country cards.
 - A basic health-check page.
 - A small starter test.
-- SQLite configuration for quick local setup.
+- SQLite configuration for quick local setup (now the fallback when `DATABASE_URL` is unset).
 
 ## 4. What you are expected to design and implement
 
