@@ -1,11 +1,54 @@
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
-.env
 .venv/
 venv/
-db.sqlite3
-staticfiles/
 .pytest_cache/
+.ruff_cache/
+
+# Local configuration and data
+.env
+.env.*
+!.env.example
+db.sqlite3
+*.sqlite3
+staticfiles/
+
+# Coverage output (the committed badge lives in docs/coverage.svg)
 .coverage
+.coverage.*
+coverage-report.json
+coverage.xml
+htmlcov/
+
+# Private planning notes and the assessment handout
+/IMPLEMENTATION_SPEC.md
+/implementation_spec.md
+/PLAN_REVIEW.md
+/assessment.md
+/Assessment.pdf
+/API.md
+/ARCHITECTURE.md
+/ERD.md
+/TECHNICAL_DECISIONS.md
+.local/
+planning/
+notes/
+
+# AI assistant files
+CLAUDE.md
+AGENTS.md
+.claude/
+.codex/
+.cursor/
+.aider*
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 .DS_Store
+Thumbs.db
