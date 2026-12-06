@@ -6,3 +6,8 @@ extend-exclude = ["*/migrations/*", ".local"]
 select = ["E", "F", "W", "I", "B", "UP", "DJ"]
 # Line length is owned by `ruff format`; long dotted paths cannot be wrapped.
 ignore = ["E501"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "ve_platform.test_settings"
+python_files = ["tests.py", "test_*.py"]
+addopts = "--strict-markers"
