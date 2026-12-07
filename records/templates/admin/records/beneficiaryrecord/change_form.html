@@ -1,0 +1,22 @@
+{% extends "admin/change_form.html" %}
+{% block content %}{{ block.super }}
+{% if review_urls %}
+<form method="post" action="{{ review_urls.approve }}" id="review-form">
+  {% csrf_token %}
+  <fieldset class="module aligned">
+    <h2>Review this registration</h2>
+    <div class="form-row">
+      <div class="flex-container">
+        <label for="id_review_note">Note (optional):</label>
+        <textarea name="note" id="id_review_note" rows="3" cols="60" maxlength="{{ review_note_max_length }}" aria-describedby="id_review_note_helptext"></textarea>
+      </div>
+      <div class="help" id="id_review_note_helptext"><div>Up to {{ review_note_max_length }} characters, saved with the audit record. Approving makes the record active. Both decisions are final.</div></div>
+    </div>
+  </fieldset>
+  <div class="submit-row">
+    <input type="submit" class="default" value="Approve" formaction="{{ review_urls.approve }}">
+    <input type="submit" value="Reject" formaction="{{ review_urls.reject }}">
+  </div>
+</form>
+{% endif %}
+{% endblock %}

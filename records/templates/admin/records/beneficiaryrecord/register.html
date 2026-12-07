@@ -1,0 +1,54 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    &rsaquo; <a href="{% url 'admin:records_beneficiaryrecord_changelist' %}">Beneficiary records</a>
+    &rsaquo; {{ title }}
+  </div>
+{% endblock %}
+
+{% block content %}
+  <div id="content-main">
+    {% if country %}
+      <p>
+        <strong>Country</strong> {{ country.name }}
+        {% if multiple_countries %} · <a href="{% url 'admin:records_beneficiaryrecord_add' %}">Change country</a>{% endif %}
+      </p>
+      {% if not form.fields.district.queryset or not form.fields.program.queryset %}
+        <p>Ask a platform operator to add a district and an active program for {{ country.name }}.</p>
+      {% endif %}
+    {% endif %}
+
+    <form method="{% if country %}post{% else %}get{% endif %}" action="{% url 'admin:records_beneficiaryrecord_add' %}">
+      {% if country %}
+        {% csrf_token %}
+        <input type="hidden" name="country" value="{{ country.pk }}">
+      {% endif %}
+      {{ form.non_field_errors }}
+      <fieldset class="module aligned">
+        {% for field in form %}
+          <div class="form-row">
+            {{ field.errors }}
+            <div class="flex-container">
+              {{ field.label_tag }}
+              {{ field }}
+            </div>
+            {% if field.help_text %}
+              <div class="help" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </fieldset>
+      <div class="submit-row">
+        <input type="submit" class="default" value="{% if country %}Register beneficiary{% else %}Continue to registration{% endif %}">
+      </div>
+    </form>
+  </div>
+{% endblock %}

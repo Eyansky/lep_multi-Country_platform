@@ -1,1 +1,11 @@
-Django>=5.2,<5.3
+# Runtime dependencies, pinned to the versions resolved and tested here.
+Django==5.2.20
+djangorestframework==3.17.2
+djangorestframework-simplejwt==5.5.1
+drf-spectacular==0.30.0
+drf-spectacular-sidecar==2026.10.1
+psycopg[binary]==3.3.9
+dj-database-url==3.1.2
+# WSGI server for any shared environment; runserver is for local development.
+gunicorn==27.0.1
+redis==7.4.1

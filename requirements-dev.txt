@@ -1,0 +1,9 @@
+# Test and quality tooling. The coverage badge generator is scripts/badge.py.
+-r requirements.txt
+pytest==9.2.0
+pytest-django==4.14.0
+pytest-cov==7.1.0
+coverage[toml]==7.18.0
+ruff==0.17.6
+# Moves the clock in tests that cross local midnight.
+time-machine==3.6.0

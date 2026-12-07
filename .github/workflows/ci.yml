@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Lint, migrate and test on PostgreSQL 16
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: lep
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: lep
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lep -d lep"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://lep:ci-only-password@localhost:5432/lep
+      DJANGO_SECRET_KEY: ci-only-secret-key-not-used-outside-this-workflow
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Record resolved versions
+        run: pip freeze
+      - name: Lint and format
+        run: ruff check . && ruff format --check .
+      - name: Django system check
+        run: python manage.py check
+      - name: Migrate a fresh PostgreSQL database (and rerun)
+        run: python manage.py migrate --noinput && python manage.py migrate --noinput
+      - name: Deployment checks with production values
+        env:
+          DJANGO_DEBUG: "False"
+          DJANGO_ALLOWED_HOSTS: lep.example.org
+        run: |
+          DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
+            python manage.py check --deploy --fail-level WARNING
+      - name: Serve with Gunicorn using production values
+        env:
+          DJANGO_DEBUG: "False"
+          DJANGO_ALLOWED_HOSTS: localhost
+          STATIC_CHECK: staticfiles/admin/css/base.css
+        run: |
+          export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
+          python manage.py collectstatic --noinput
+          test -f "$STATIC_CHECK"
+          gunicorn ve_platform.wsgi --bind 127.0.0.1:8001 --workers 2 &
+          GUNICORN_PID=$!
+          trap 'kill "$GUNICORN_PID"' EXIT
+          for attempt in $(seq 30); do
+            curl -sf http://localhost:8001/health/ >/dev/null && break
+            sleep 1
+          done
+          test "$(curl -sS http://localhost:8001/health/)" = '{"status": "ok"}'
+          # Everything but the health check redirects to HTTPS, which the proxy terminates.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8001/admin/login/)" = 301
+      - name: Detect missing migrations
+        run: python manage.py makemigrations --check --dry-run
+      - name: Validate the OpenAPI schema
+        run: python manage.py spectacular --validate --fail-on-warn --file "$RUNNER_TEMP/openapi.yaml"
+      - name: Rehearse the documented setup
+        env:
+          DATABASE_URL: postgresql://lep:ci-only-password@localhost:5432/lep_rehearsal
+          REDIS_URL: redis://localhost:6379/14
+          DEMO_PASSWORD: ci-only-demo-password
+        run: |
+          docker exec "${{ job.services.postgres.id }}" createdb --username=lep lep_rehearsal
+          scripts/rehearse
+      - name: Tests with the 100% coverage gate and badge check
+        env:
+          # Lets the shared-counter test run against a real Redis.
+          TEST_REDIS_URL: redis://localhost:6379/15
+        run: scripts/test

@@ -1,0 +1,70 @@
+{% extends "core/base.html" %}
+{% load tz %}
+{% block title %}{{ report.country.name }} | VE Operations{% endblock %}
+{% block content %}
+{% with country=report.country totals=report.totals recent=report.recent_registrations %}
+<nav aria-label="Breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'dashboard' %}">{% if country.viewer_role == "hq" %}LEP overview{% else %}Your countries{% endif %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ country.name }}</li>
+  </ol>
+</nav>
+
+<header class="page-header">
+  <h1 class="h3 mb-0">{{ country.name }}</h1>
+  <p class="text-body-secondary mb-0">Your role: {% include "core/role_label.html" with role=country.viewer_role %}</p>
+</header>
+
+<dl class="stat-grid" aria-label="{{ country.name }} totals">
+  <div class="stat card"><dt>{{ metrics.registrations.label }}</dt><dd class="stat-value">{{ totals.registrations }}</dd></div>
+  <div class="stat card"><dt>{{ metrics.active_beneficiaries.label }}</dt><dd class="stat-value">{{ totals.active_beneficiaries }}</dd></div>
+  <div class="stat card"><dt>{{ metrics.pending_reviews.label }}</dt><dd class="stat-value">{{ totals.pending_reviews }}</dd></div>
+  <div class="stat card"><dt>{{ metrics.rejected.label }}</dt><dd class="stat-value">{{ totals.rejected }}</dd></div>
+  <div class="stat card"><dt>{{ metrics.recent_registrations.label }}</dt><dd class="stat-value">{{ recent.count }}</dd><dd class="small text-body-secondary">{{ recent.start|date:"j M" }} – {{ recent.end|date:"j M Y" }}, {{ country.timezone }}</dd></div>
+</dl>
+
+<div class="row g-4">
+  {% for title, column, rows in breakdowns %}
+  <div class="col-lg-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <caption class="caption-top h6 text-body">{{ title }}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{{ column }}</th>
+                <th scope="col" class="text-end">{{ metrics.registrations.label }}</th>
+                <th scope="col" class="text-end">{{ metrics.active_beneficiaries.label }}</th>
+                <th scope="col" class="text-end">{{ metrics.pending_reviews.label }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in rows %}
+              <tr><th scope="row">{{ row.name }}</th><td class="text-end">{{ row.registrations }}</td><td class="text-end">{{ row.active_beneficiaries }}</td><td class="text-end">{{ row.pending_reviews }}</td></tr>
+              {% empty %}
+              <tr><td colspan="4">None set up yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+{% if admin_links %}
+<section class="mt-4" aria-labelledby="admin-heading">
+  <h2 id="admin-heading" class="h6">Work in Django admin</h2>
+  <ul class="list-unstyled d-flex flex-wrap gap-2 mb-0">
+    {% for label, url in admin_links %}
+    <li><a class="btn btn-sm btn-outline-primary" href="{{ url }}">{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% timezone country.timezone %}{% include "core/metric_definitions.html" with generated_at=report.generated_at %}{% endtimezone %}
+{% endwith %}
+{% endblock %}
