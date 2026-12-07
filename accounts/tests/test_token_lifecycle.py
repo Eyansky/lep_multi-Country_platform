@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
@@ -12,6 +13,7 @@ pytestmark = pytest.mark.django_db
 PASSWORD = "example-password"
 OBTAIN = reverse("api_v1:token-obtain")
 REFRESH = reverse("api_v1:token-refresh")
+REVOKE = reverse("api_v1:token-blacklist")
 COUNTRIES = reverse("api_v1:country-list")
 
 
@@ -23,6 +25,10 @@ def obtain(api_client, username, **extra):
 
 def refresh(api_client, token, **extra):
     return api_client.post(REFRESH, {"refresh": token}, format="json", **extra)
+
+
+def revoke(api_client, token, **extra):
+    return api_client.post(REVOKE, {"refresh": token}, format="json", **extra)
 
 
 def bearer(access):
@@ -116,6 +122,59 @@ def test_refresh_errors_use_the_api_envelope(api_client):
     assert malformed.status_code == 401
     assert malformed.data["error"]["code"] == "token_not_valid"
     assert method.status_code == 405
+
+
+def test_sign_out_revokes_the_refresh_token_but_not_issued_access(
+    api_client, make_user
+):
+    user = make_user("officer")
+    pair = obtain(api_client, user.username).data
+
+    response = revoke(api_client, pair["refresh"])
+
+    assert response.status_code == 200
+    assert response.data == {}
+    for repeat in (
+        refresh(api_client, pair["refresh"]),
+        revoke(api_client, pair["refresh"]),
+    ):
+        assert repeat.status_code == 401
+        assert repeat.data["error"]["code"] == "token_not_valid"
+    # An access token issued before sign-out works until it expires.
+    assert api_client.get(COUNTRIES, **bearer(pair["access"])).status_code == 200
+    expired = AccessToken(pair["access"])
+    expired.set_exp(from_time=timezone.now() - timedelta(minutes=11))
+    response = api_client.get(COUNTRIES, **bearer(str(expired)))
+    assert response.status_code == 401
+    assert response.data["error"]["code"] == "token_not_valid"
+
+
+def test_sign_out_errors_use_the_api_envelope(api_client):
+    missing = api_client.post(REVOKE, {}, format="json")
+    malformed = revoke(api_client, "not-a-token")
+
+    assert missing.status_code == 400
+    assert set(missing.data["error"]["details"]) == {"refresh"}
+    assert malformed.status_code == 401
+    assert malformed.data["error"]["code"] == "token_not_valid"
+    assert api_client.get(REVOKE).status_code == 405
+
+
+def test_sign_in_routes_share_one_budget_per_client_ip(api_client, make_user):
+    make_user("officer")
+    pair = obtain(api_client, "officer").data
+    assert revoke(api_client, pair["refresh"]).status_code == 200
+    pair = obtain(api_client, "officer").data
+    pair = refresh(api_client, pair["refresh"]).data
+    assert obtain(api_client, "officer").status_code == 200
+
+    # The sixth request in the minute, whichever route it uses, is refused.
+    response = revoke(api_client, pair["refresh"])
+
+    assert response.status_code == 429
+    assert int(response["Retry-After"]) > 0
+    other_ip = revoke(api_client, "not-a-token", REMOTE_ADDR="192.0.2.50")
+    assert other_ip.status_code == 401
 
 
 def test_obtain_and_refresh_share_one_budget_per_client_ip(api_client, make_user):

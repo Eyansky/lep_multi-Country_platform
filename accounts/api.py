@@ -1,13 +1,17 @@
 from functools import cached_property
 
 from django.db.models import Prefetch
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework.generics import GenericAPIView, ListAPIView
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import (
+    TokenBlacklistView,
+    TokenObtainPairView,
+    TokenRefreshView,
+)
 
 from core.api import (
     PAGINATION_QUERY_PARAMS,
@@ -69,6 +73,26 @@ class TokenObtainView(TokenObtainPairView):
 )
 class TokenRefreshPairView(TokenRefreshView):
     serializer_class = TokenRefreshSerializer
+    throttle_classes = [AnonRateThrottle, AuthRateThrottle]
+
+
+@extend_schema_view(
+    post=extend_schema(
+        summary="Sign out by revoking a refresh token",
+        description=(
+            "Blacklist the refresh token so it can no longer be refreshed. "
+            "Access tokens already issued stay valid until they expire, at most "
+            "the access token lifetime (10 minutes by default)."
+        ),
+        responses={
+            200: OpenApiResponse(description="The refresh token is revoked."),
+            400: APIErrorSerializer,
+            401: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    )
+)
+class TokenRevokeView(TokenBlacklistView):
     throttle_classes = [AnonRateThrottle, AuthRateThrottle]
 
 
