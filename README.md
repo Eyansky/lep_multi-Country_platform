@@ -105,12 +105,17 @@ Migrations are measured. Generated migrations run in full when the test database
 
 CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, the deployment check with production values, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection, OpenAPI schema validation, the setup rehearsal (`scripts/rehearse`) and `scripts/test`. A Redis 7 service lets the shared rate-limit test run; locally that test runs only when `TEST_REDIS_URL` is set, for example `TEST_REDIS_URL=redis://127.0.0.1:56379/15 scripts/test`. The rest of the suite uses an isolated in-memory cache.
 
-`scripts/rehearse` replays the documented setup end to end. On an empty PostgreSQL database with Redis it migrates, creates an operator, seeds the demo, starts the server, signs in through the browser login form and the API, and checks that the HTML and API dashboards both show 300 registrations, 290 active beneficiaries and 10 pending reviews. It then changes a password and approves a pending record, seeds again, and checks that both survive. It ends with a sixth token request in the same minute, which must receive `429` with `Retry-After`. CI runs it on every push. To run it locally, point it at an empty database and a Redis database you can spare:
+`scripts/rehearse` replays the documented setup end to end. It migrates a fresh database, creates an operator, seeds the demo, starts the server, signs in through the browser form and the API, and checks that both dashboards show 300 registrations, 290 active beneficiaries and 10 pending reviews. It then changes a password, approves a pending record, and checks that both survive a second seed. Finally it sends six token requests in succession and checks that the sixth returns `429` with a positive `Retry-After`. CI runs the rehearsal on every push with a separate PostgreSQL database and an empty Redis database.
+
+After the local setup above, create a disposable PostgreSQL database and use a dedicated, empty Redis database. Use your Compose password in `DATABASE_URL` if you changed the default.
 
 ```bash
+docker compose exec -T db createdb --username=lep lep_rehearsal
 DATABASE_URL=postgresql://lep:lep_local@127.0.0.1:55432/lep_rehearsal \
 REDIS_URL=redis://127.0.0.1:56379/14 DEMO_PASSWORD='<any password>' scripts/rehearse
 ```
+
+The script checks both targets before it migrates. For another run, create a fresh PostgreSQL database and point `DATABASE_URL` at it. Redis request counters expire automatically. Use an unused Redis database if the previous run's counters are still present.
 
 The SQLite fallback is only for a quick look. Locking, concurrency and database constraint evidence comes from PostgreSQL.
 

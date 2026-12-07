@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rehearses the documented setup end to end, as CI does on every push.
 #
-# Needs an empty PostgreSQL database in DATABASE_URL, a Redis database in
+# Needs an empty PostgreSQL database in DATABASE_URL, an empty Redis database in
 # REDIS_URL and a DEMO_PASSWORD. It migrates, creates an operator, seeds the
 # demo, serves the app with shared request limits, signs in through the
 # browser form and the API, checks that the HTML and API dashboards agree,
@@ -12,10 +12,11 @@ set -eu
 cd "$(dirname "$0")/.."
 
 : "${DATABASE_URL:?Set DATABASE_URL to an empty PostgreSQL database.}"
-: "${REDIS_URL:?Set REDIS_URL so request limits use shared counters.}"
+: "${REDIS_URL:?Set REDIS_URL to a dedicated, empty Redis database.}"
 : "${DEMO_PASSWORD:?Set DEMO_PASSWORD for the demo accounts.}"
 # The demo commands run only in local development.
-export DJANGO_DEBUG=True
+export DJANGO_DEBUG=True DJANGO_ALLOWED_HOSTS=127.0.0.1 DJANGO_SECURE_SSL_REDIRECT=False
+export TRUSTED_PROXY_COUNT=0
 PYTHON="${PYTHON:-python}"
 PORT="${REHEARSAL_PORT:-8765}"
 BASE="http://127.0.0.1:$PORT"
@@ -44,6 +45,7 @@ fail() {
     exit 1
 }
 manage() { "$PYTHON" manage.py "$@"; }
+http() { curl --noproxy '*' --connect-timeout 2 --max-time 8 -sS "$@"; }
 
 # Prints "registrations active pending" from a dashboard page or API response.
 html_figures() {
@@ -66,16 +68,16 @@ json_field() { "$PYTHON" -c "import json, sys; print(json.load(sys.stdin)$1)"; }
 token() {
     "$PYTHON" -c 'import json, sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' \
         "$1" "$2" >"$WORK/credentials"
-    curl -sS -o "$WORK/token" -D "$WORK/token.headers" -w '%{http_code}' \
+    http -o "$WORK/token" -D "$WORK/token.headers" -w '%{http_code}' \
         -H 'Content-Type: application/json' --data @"$WORK/credentials" \
         "$BASE/api/v1/auth/token/"
 }
 access() { json_field '["access"]' <"$WORK/token"; }
-api() { curl -sS -f -H "Authorization: Bearer $1" "$BASE/api/v1/$2"; }
+api() { http -f -H "Authorization: Bearer $1" "$BASE/api/v1/$2"; }
 
 expect_figures() {
     expected="$1"
-    page_figures="$(curl -sS -f -b "$WORK/browser" "$BASE/" | html_figures)"
+    page_figures="$(http -f -b "$WORK/browser" "$BASE/" | html_figures)"
     api_totals="$(api "$hq" dashboard/ | api_figures)"
     printf 'HTML dashboard: %s | API dashboard: %s\n' "$page_figures" "$api_totals"
     [ "$page_figures" = "$expected" ] || fail "HTML shows $page_figures, expected $expected"
@@ -85,18 +87,30 @@ expect_figures() {
 step "Database and cache"
 manage shell -v 0 -c '
 from django.conf import settings
-from django.db import connection
-print(connection.vendor, connection.settings_dict["NAME"], "|", settings.CACHES["default"]["BACKEND"])
-assert connection.vendor == "postgresql", "The rehearsal needs PostgreSQL."
-assert "redis" in settings.CACHES["default"]["BACKEND"].lower(), "Set REDIS_URL."
+from django.db import OperationalError, connection
+from redis import Redis
+from redis.exceptions import RedisError
+
+if connection.vendor != "postgresql":
+    raise SystemExit("Set DATABASE_URL to a new, empty PostgreSQL database.")
+try:
+    if connection.introspection.table_names():
+        raise SystemExit("The rehearsal needs an empty PostgreSQL database. Create a separate database.")
+except OperationalError:
+    raise SystemExit("Could not connect to PostgreSQL. Create the rehearsal database and check DATABASE_URL.") from None
+
+config = settings.CACHES["default"]
+try:
+    with Redis.from_url(config["LOCATION"], **config["OPTIONS"]) as cache:
+        if cache.dbsize():
+            raise SystemExit("The rehearsal needs a dedicated, empty Redis database. Choose an unused database in REDIS_URL.")
+except (RedisError, ValueError, KeyError):
+    raise SystemExit("Could not connect to Redis. Start Redis and check REDIS_URL.") from None
+print("Empty PostgreSQL database and Redis database are ready.")
 '
 
 step "Migrate"
 manage migrate --noinput -v 1
-manage shell -v 0 -c '
-from accounts.models import User
-assert not User.objects.exists(), "The rehearsal needs an empty database."
-'
 
 step "Create the platform operator"
 DJANGO_SUPERUSER_PASSWORD="$DEMO_PASSWORD-operator" \
@@ -110,19 +124,20 @@ step "Serve the app"
 "$PYTHON" manage.py runserver "127.0.0.1:$PORT" --noreload >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 tries=0
-until curl -sS -f "$BASE/health/" >/dev/null 2>&1; do
+until http -f "$BASE/health/" >/dev/null 2>&1; do
+    kill -0 "$SERVER_PID" 2>/dev/null || fail "The server exited before it was ready."
     tries=$((tries + 1))
     [ "$tries" -le 60 ] || fail "The server did not answer /health/."
     sleep 0.5
 done
-curl -sS "$BASE/health/"
+http -f "$BASE/health/"
 echo
 
 step "Sign in through the browser login form"
-curl -sS -f -c "$WORK/browser" -o /dev/null "$BASE/accounts/login/"
+http -f -c "$WORK/browser" -o /dev/null "$BASE/accounts/login/"
 csrf="$(awk '$6 == "csrftoken" {print $7}' "$WORK/browser")"
 [ -n "$csrf" ] || fail "The login page set no CSRF cookie."
-status="$(curl -sS -o /dev/null -w '%{http_code}' -b "$WORK/browser" -c "$WORK/browser" \
+status="$(http -o /dev/null -w '%{http_code}' -b "$WORK/browser" -c "$WORK/browser" \
     --data-urlencode "csrfmiddlewaretoken=$csrf" \
     --data-urlencode "username=lep_admin" \
     --data-urlencode "password=$DEMO_PASSWORD" \
@@ -151,7 +166,7 @@ user.set_password(os.environ["CHANGED_PASSWORD"])
 user.save(update_fields=["password"])
 '
 pending="$(api "$essos_admin" 'records/?status=pending&page_size=1' | json_field '["results"][0]["id"]')"
-curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $essos_admin" \
+http -f -o /dev/null -X POST -H "Authorization: Bearer $essos_admin" \
     -H 'Content-Type: application/json' --data '{}' \
     "$BASE/api/v1/records/$pending/approve/" || fail "Approval of record $pending failed."
 echo "Approved record $pending."
@@ -170,13 +185,27 @@ echo "Record $pending is still active."
 expect_figures "300 291 9"
 
 step "The sixth token request in a minute is refused"
-# Four token requests were made above; the budget is five per minute.
-status="$(token lep_admin "$DEMO_PASSWORD")"
-[ "$status" = 200 ] || fail "The fifth token request returned $status."
+# Reset only this rehearsal client's auth history before starting the timed burst.
+manage shell -v 0 -c '
+from types import SimpleNamespace
+
+from core.api import AuthRateThrottle
+
+throttle = AuthRateThrottle()
+request = SimpleNamespace(META={"REMOTE_ADDR": "127.0.0.1"})
+throttle.cache.delete(throttle.get_cache_key(request, None))
+'
+for attempt in 1 2 3 4 5; do
+    status="$(token lep_admin "$DEMO_PASSWORD")"
+    [ "$status" = 200 ] || fail "Token request $attempt returned $status."
+done
 status="$(token lep_admin "$DEMO_PASSWORD")"
 retry="$(awk 'tolower($1) == "retry-after:" {print $2}' "$WORK/token.headers" | tr -d '\r')"
 [ "$status" = 429 ] || fail "The sixth token request returned $status."
-[ -n "$retry" ] || fail "The 429 response has no Retry-After header."
+case "$retry" in
+    ''|*[!0-9]*) fail "The 429 response has no valid Retry-After header." ;;
+esac
+[ "$retry" -gt 0 ] || fail "Retry-After must be positive."
 echo "429 with Retry-After: $retry"
 
 printf '\nRehearsal passed.\n'
