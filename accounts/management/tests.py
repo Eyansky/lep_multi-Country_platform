@@ -22,9 +22,9 @@ class AccessDemoCommandTests(TestCase):
         cls.operator = User.objects.create_superuser("operator")
         User.objects.create_user("staff", is_staff=True)
 
-    def seed(self, operator="operator"):
+    def seed(self, operator="operator", **options):
         output = StringIO()
-        call_command("seed_access_demo", operator=operator, stdout=output)
+        call_command("seed_access_demo", operator=operator, stdout=output, **options)
         return output.getvalue()
 
     def test_seed_uses_configured_password_and_restores_start_without_resetting_password(
@@ -34,6 +34,7 @@ class AccessDemoCommandTests(TestCase):
             self.assertNotIn("Generated", self.seed())
         user = User.objects.get(username="demo_user")
         self.assertTrue(user.is_staff)
+        self.assertTrue(user.is_demo_account)
         self.assertTrue(user.check_password("local-test-password"))
         self.assertQuerySetEqual(
             Country.objects.order_by("code").values_list("code", flat=True),
@@ -116,14 +117,14 @@ class AccessDemoCommandTests(TestCase):
         user.groups.add(canonical)
         user.user_permissions.add(grant)
         with self.assertRaisesMessage(CommandError, "no direct permissions"):
-            self.seed()
+            self.seed(adopt_demo_user=["demo_user"])
         self.assertQuerySetEqual(user.user_permissions.all(), [grant])
         self.assertQuerySetEqual(user.groups.all(), [canonical])
 
         user.user_permissions.remove(grant)
         user.groups.add(competing)
         with self.assertRaisesMessage(CommandError, "no direct permissions"):
-            self.seed()
+            self.seed(adopt_demo_user=["demo_user"])
         self.assertCountEqual(user.groups.all(), [canonical, competing])
         self.assertTrue(user.check_password("fixture-existing-pass"))
         self.assertQuerySetEqual(Country.objects.all(), [essos])
@@ -131,6 +132,25 @@ class AccessDemoCommandTests(TestCase):
         self.assertEqual(existing.role, Role.ADMIN)
         self.assertTrue(existing.is_active)
         self.assertFalse(MembershipChange.objects.exists())
+
+    def test_command_requires_adoption_before_resetting_a_legacy_user(self):
+        user = User.objects.create_user("demo_user", is_staff=True, password="legacy")
+        with self.assertRaisesMessage(CommandError, "--adopt-demo-user demo_user"):
+            self.seed()
+        with self.assertRaisesMessage(CommandError, "Unknown demo fixture"):
+            self.seed(adopt_demo_user=["lep_admin"])
+        self.assertFalse(Country.objects.exists())
+        self.assertFalse(user.memberships.exists())
+        user.refresh_from_db()
+        self.assertFalse(user.is_demo_account)
+
+        self.seed(adopt_demo_user=["demo_user"])
+        user.refresh_from_db()
+        self.assertTrue(user.is_demo_account)
+        self.assertTrue(user.check_password("legacy"))
+        self.assertEqual(user.memberships.get(is_active=True).country.code, "WES")
+        self.seed()
+        self.assertEqual(MembershipChange.objects.count(), 1)
 
     def test_seed_fails_cleanly_when_hq_group_is_missing_or_has_extra_permissions(self):
         group = Group.objects.get(name=HQ_GROUP)
@@ -168,7 +188,10 @@ class AccessDemoCommandTests(TestCase):
                 CommandError, "Could not restore Westeros-only officer access"
             ):
                 call_command(
-                    "seed_access_demo", operator=self.operator.username, stdout=output
+                    "seed_access_demo",
+                    operator=self.operator.username,
+                    stdout=output,
+                    adopt_demo_user=["demo_user"],
                 )
 
         self.assertEqual(output.getvalue(), "")
@@ -177,4 +200,6 @@ class AccessDemoCommandTests(TestCase):
         self.assertQuerySetEqual(user.memberships.all(), [membership])
         membership.refresh_from_db()
         self.assertTrue(membership.is_active)
+        user.refresh_from_db()
+        self.assertFalse(user.is_demo_account)
         self.assertFalse(MembershipChange.objects.exists())

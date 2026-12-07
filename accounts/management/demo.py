@@ -18,6 +18,7 @@ DEMO_COUNTRIES = (
     ("ESS", "Essos", True, False),
     ("ULT", "Ulthos", False, True),
 )
+WALKTHROUGH_USER = "demo_user"
 
 
 class DemoPassword:
@@ -44,10 +45,38 @@ def require_demo_operator(username):
     return operator
 
 
-def locked_demo_user(username, password):
-    user, created = User.objects.select_for_update().get_or_create(
-        username=username, defaults={"is_staff": True}
+def add_demo_arguments(parser):
+    parser.add_argument(
+        "--operator", required=True, help="Username of a platform operator"
     )
+    parser.add_argument(
+        "--adopt-demo-user",
+        action="append",
+        default=[],
+        metavar="USERNAME",
+        help="Explicitly adopt an existing fixture account. Repeat for each account.",
+    )
+
+
+def validate_demo_adoptions(usernames, fixture_names):
+    adoptions = set(usernames)
+    invalid = adoptions.difference(fixture_names)
+    if invalid:
+        raise CommandError(f"Unknown demo fixture: {', '.join(sorted(invalid))}.")
+    return adoptions
+
+
+def locked_demo_user(username, password, *, adopt):
+    accounts = User.objects.select_for_update()
+    if adopt:
+        user = accounts.filter(username=username).first()
+        if user is None:
+            raise CommandError(f"Cannot adopt {username}. The account does not exist.")
+        created = False
+    else:
+        user, created = accounts.get_or_create(
+            username=username, defaults={"is_staff": True, "is_demo_account": True}
+        )
     ordinary_demo = ordinary_accounts(
         User.objects.filter(pk=user.pk, is_active=True, is_staff=True)
     )
@@ -56,10 +85,19 @@ def locked_demo_user(username, password):
             f"Use an active staff {username} with no direct permissions or groups "
             "other than the read-only LEP Administrators group."
         )
+    newly_adopted = not user.is_demo_account
+    if newly_adopted:
+        if not adopt:
+            raise CommandError(
+                f"{username} already exists outside the demo. To reuse it, "
+                f"verify the account and pass --adopt-demo-user {username}."
+            )
+        user.is_demo_account = True
+        user.save(update_fields=("is_demo_account",))
     if created:
         user.set_password(password.for_new_user())
         user.save(update_fields=("password",))
-    return user
+    return user, created or newly_adopted
 
 
 def lock_demo_hq_group():

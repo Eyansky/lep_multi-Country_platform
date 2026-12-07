@@ -8,12 +8,15 @@ from django.utils import timezone
 
 from accounts.management.demo import (
     DEMO_COUNTRIES,
+    WALKTHROUGH_USER,
     DemoPassword,
+    add_demo_arguments,
     lock_demo_hq_group,
     locked_demo_user,
     prepare_demo_countries,
     require_demo_operator,
     restore_walkthrough_user,
+    validate_demo_adoptions,
 )
 from accounts.models import CountryMembership
 from accounts.services import set_membership
@@ -76,7 +79,6 @@ def prepare_business_users(actor, users, countries, hq):
             country = countries[code]
             if country.pk not in current:
                 set_membership(actor=actor, user=user, country=country, role=role)
-    users["lep_admin"].groups.add(hq)
 
 
 def registration_offset(number, total):
@@ -148,24 +150,31 @@ class Command(BaseCommand):
     help = "Populate the local registration demo and restore missing fixtures."
 
     def add_arguments(self, parser):
-        parser.add_argument(
-            "--operator", required=True, help="Username of a platform operator"
-        )
+        add_demo_arguments(parser)
 
     @transaction.atomic
     def handle(self, *args, **options):
         actor = require_demo_operator(options["operator"])
         password = DemoPassword()
-        users = {
-            username: locked_demo_user(username, password)
-            for username in sorted((*ASSIGNMENTS, "demo_user"))
-        }
+        fixture_names = (*ASSIGNMENTS, WALKTHROUGH_USER)
+        adoptions = validate_demo_adoptions(options["adopt_demo_user"], fixture_names)
+        users = {}
+        initialized = set()
+        for username in sorted(fixture_names):
+            user, initialize_access = locked_demo_user(
+                username, password, adopt=username in adoptions
+            )
+            users[username] = user
+            if initialize_access:
+                initialized.add(username)
         hq = lock_demo_hq_group()
         countries = prepare_demo_countries(actor)
         verify_demo_configs(countries)
         prepare_business_users(actor, users, countries, hq)
+        if "lep_admin" in initialized:
+            users["lep_admin"].groups.add(hq)
         restore_walkthrough_user(
-            actor=actor, user=users["demo_user"], hq=hq, westeros=countries["WES"]
+            actor=actor, user=users[WALKTHROUGH_USER], hq=hq, westeros=countries["WES"]
         )
         summary = [
             seed_country_records(countries[code], users[officer], total, pending)

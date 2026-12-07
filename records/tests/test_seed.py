@@ -30,13 +30,16 @@ def operator(settings):
 
 @pytest.fixture
 def seed(operator, django_capture_on_commit_callbacks):
-    def run(password="local-demo-test"):
+    def run(password="local-demo-test", *, adopt=()):
         output = StringIO()
+        adoption_args = [part for user in adopt for part in ("--adopt-demo-user", user)]
         with (
             patch.dict("os.environ", {"DEMO_PASSWORD": password}),
             django_capture_on_commit_callbacks(execute=True),
         ):
-            call_command("seed_demo", operator=operator.username, stdout=output)
+            call_command(
+                "seed_demo", *adoption_args, operator=operator.username, stdout=output
+            )
         return output.getvalue()
 
     return run
@@ -85,7 +88,10 @@ def test_seed_creates_the_operational_demo(seed):
     people = User.objects.exclude(username="operator")
     assert people.count() == 10
     assert all(
-        user.is_staff and user.check_password("local-demo-test") for user in people
+        user.is_staff
+        and user.is_demo_account
+        and user.check_password("local-demo-test")
+        for user in people
     )
     mixed = people.get(username="mixed_role")
     assert dict(countries_with_roles(mixed).values_list("code", "viewer_role")) == {
@@ -172,15 +178,103 @@ def test_seed_generates_one_password_and_restores_missing_access_rows(seed):
     with patch(
         "accounts.management.demo.token_urlsafe", return_value="generated-test-value"
     ) as generate:
-        output = seed(password="")
+        output = seed(password="", adopt=["essos_officer"])
         assert output.count("generated-test-value") == 1
         assert generate.call_count == 1
         assert "Generated" not in seed(password="")
         assert generate.call_count == 1
     assert User.objects.get(username="demo_user").check_password("generated-test-value")
     existing.refresh_from_db()
+    assert existing.is_demo_account
     assert existing.check_password("keep-me")
     assert existing.memberships.get().country.code == "ESS"
+
+
+def test_seed_does_not_promote_an_existing_hq_namesake_without_adoption(
+    seed, operator, local_refs
+):
+    country, district, program = local_refs
+    existing = User.objects.create_user(
+        "lep_admin", is_staff=True, password="prior-password"
+    )
+    membership = CountryMembership.objects.create(
+        user=existing, country=country, role=Role.OFFICER
+    )
+    record = BeneficiaryRecord.objects.create(
+        country=country,
+        district=district,
+        program=program,
+        created_by=operator,
+        status=Status.ACTIVE,
+        beneficiary_reference="LIVE-001",
+        registration_date=date(2025, 4, 1),
+    )
+    with pytest.raises(CommandError, match="--adopt-demo-user lep_admin"):
+        seed()
+    existing.refresh_from_db()
+    assert not existing.has_perm("countries.view_all_countries")
+    assert not existing.is_demo_account
+    assert existing.check_password("prior-password")
+    assert list(existing.memberships.all()) == [membership]
+    assert list(BeneficiaryRecord.objects.all()) == [record]
+    assert User.objects.count() == 2
+    assert Country.objects.count() == 1
+    assert not MembershipChange.objects.exists()
+
+
+def test_seed_can_adopt_legacy_accounts_atomically_and_respects_hq_revocation(seed):
+    walkthrough = User.objects.create_user(
+        "demo_user", is_staff=True, password="demo-legacy"
+    )
+    hq = User.objects.create_user("lep_admin", is_staff=True, password="hq-legacy")
+    with pytest.raises(CommandError, match="--adopt-demo-user lep_admin"):
+        seed(adopt=["demo_user"])
+    assert not User.objects.filter(is_demo_account=True).exists()
+    assert not Country.objects.exists()
+    assert not BeneficiaryRecord.objects.exists()
+
+    seed(adopt=["demo_user", "lep_admin"])
+    walkthrough.refresh_from_db()
+    hq.refresh_from_db()
+    assert walkthrough.is_demo_account and hq.is_demo_account
+    assert walkthrough.check_password("demo-legacy")
+    assert hq.check_password("hq-legacy")
+    assert hq.groups.filter(name=HQ_GROUP).exists()
+    assert hq.has_perm("countries.view_all_countries")
+    assert BeneficiaryRecord.objects.count() == 300
+    hq.groups.remove(Group.objects.get(name=HQ_GROUP))
+    assert seed().count("Added 0.") == 3
+    assert seed(adopt=["lep_admin"]).count("Added 0.") == 3
+    assert not hq.groups.filter(name=HQ_GROUP).exists()
+    assert hq.memberships.get().role == Role.OFFICER
+
+
+@pytest.mark.parametrize(
+    "username, message",
+    [
+        ("not-a-fixture", "Unknown demo fixture"),
+        ("lep_admin", "Cannot adopt lep_admin. The account does not exist."),
+    ],
+)
+def test_seed_rejects_unknown_or_nonexistent_adoption_targets(seed, username, message):
+    with pytest.raises(CommandError, match=message):
+        seed(adopt=[username])
+    assert User.objects.count() == 1
+    assert not Country.objects.exists()
+    assert not BeneficiaryRecord.objects.exists()
+
+
+def test_both_commands_recognize_the_same_walkthrough_account(operator, seed):
+    with patch.dict("os.environ", {"DEMO_PASSWORD": "walkthrough-password"}):
+        call_command("seed_access_demo", operator=operator.username, stdout=StringIO())
+    first = User.objects.get(username="demo_user")
+    seed(password="operational-password")
+    first.memberships.update(is_active=False)
+    call_command("seed_access_demo", operator=operator.username, stdout=StringIO())
+    first.refresh_from_db()
+    assert first.is_demo_account
+    assert first.check_password("walkthrough-password")
+    assert first.memberships.get(is_active=True).country.code == "WES"
 
 
 def test_seed_does_not_announce_credentials_before_commit(
@@ -256,7 +350,9 @@ def test_seed_aborts_on_unsafe_user_access(seed, make_country, conflict):
     else:
         match = "Use an active staff essos_officer"
     with pytest.raises(CommandError, match=match):
-        seed()
+        seed(adopt=["essos_officer"])
+    existing.refresh_from_db()
+    assert not existing.is_demo_account
     assert list(User.objects.exclude(username="operator")) == [existing]
     assert not BeneficiaryRecord.objects.exists()
     assert not MembershipChange.objects.exists()
