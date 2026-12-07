@@ -89,3 +89,28 @@ Shared rate-limit counters do not depend on this design.
 **Future work.** `AuditEvent` lives in the `records` app, so the membership operation in `accounts` depends on `records`. Moving the model to a shared audit module, with a state-only migration that keeps the table, would remove that dependency.
 
 **Trade-offs.** Bulk admin actions run one transaction per row, so a mixed selection can partly succeed. The message reports how many succeeded and how many were skipped instead of refusing the whole batch. Locking the actor's row serializes one person's concurrent writes, which is acceptable at this volume.
+
+## API security controls
+
+**Context.** API clients sign in with tokens, and the assessment asks for rate limiting and production-ready settings. A stolen or replayed credential, a credential-guessing client and a misconfigured deployment are the main risks. The controls must hold across several application processes and leave useful evidence when something fails.
+
+**Decision.**
+
+- Access tokens last 10 minutes and refresh tokens one day. Each refresh returns a new refresh token and blacklists the one sent (simplejwt's blacklist app), so a copied refresh token works at most once. Sign-out blacklists the refresh token. An access token is not revoked by sign-out: it stays valid until it expires, which is why its lifetime is short. Authority is still evaluated on every request, so deactivating an account or suspending a membership takes effect on the next request of every token the person holds, and an inactive or deleted account cannot refresh.
+- Token obtain, refresh and sign-out share one budget of 5 requests per minute per client IP. It counts every request to those routes, including failed sign-ins.
+- Route budgets add to the global ones instead of replacing them. A table test pins every route's budgets: anonymous 30 per minute per IP, user 120 per minute, record writes 30 per minute and dashboards 60 per minute per account.
+- Counters live in Redis when `REDIS_URL` is set. A CI test shows two separate connection pools using up one shared counter. Tests otherwise use an isolated in-memory cache. An unreachable Redis fails requests closed with `500` within two seconds.
+- Client identity comes from the connecting peer. `X-Forwarded-For` and `X-Forwarded-Proto` are trusted only when `TRUSTED_PROXY_COUNT` says controlled proxies set them.
+- Every API error, including unexpected ones, uses the `{"error": {"code", "message"}}` envelope with one fixed message per code. The log for an unexpected error keeps the exception type, route pattern, view, user ID and stack frames. It leaves out the exception message, because database errors quote values such as beneficiary references, and the path, query string, headers and body.
+- With debug off, the secret key is mandatory, HTTPS is enforced except for the health check, cookies are secure, and the API documentation returns `404`. CI runs Django's deployment check with production values.
+
+**Alternatives considered.**
+
+- *Long-lived access tokens with a server-side denylist.* Immediate revocation everywhere, but every request would pay for a lookup, and per-request authority checks already cover the cases that matter here: deactivation and suspension.
+- *Edge-only rate limits.* The edge cannot see which account makes a request, so per-account and per-route budgets need the application. Edge limits are still recommended in front of it.
+- *Logging the full exception.* More convenient to debug, but it would copy beneficiary references and possibly credentials into log storage that has weaker controls than the database.
+- *Advertising a request body limit through Django settings.* Django's limit does not cover DRF's streamed JSON parsing, so the claim would be untrue. The limit belongs at the proxy.
+
+**Trade-offs.** Throttle counters are read and written as separate cache operations, so concurrent requests can overshoot a budget slightly. Authentication and permission checks run before the budgets, so refused requests on protected routes are never counted. They are cheap and reveal nothing, and the edge limits cover floods. Two simultaneous refreshes of the same token can both succeed, because simplejwt checks and records the blacklist without a lock. The isolation and concurrency work covers that race.
+
+**Future work.** Per-account sign-in lockout with notification, refresh-token families that revoke every descendant when a spent token is replayed, machine identities for service clients, and structured logs with request IDs.
