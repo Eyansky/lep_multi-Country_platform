@@ -12,6 +12,10 @@ import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
 DEVELOPMENT_SECRET_KEY = "development-only-key-change-before-deployment"
+PUBLIC_DEVELOPMENT_KEYS = {
+    DEVELOPMENT_SECRET_KEY,
+    "development-only-replace-before-sharing-this-installation",
+}
 ONE_YEAR = 365 * 24 * 60 * 60
 TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 FALSE_VALUES = frozenset({"0", "false", "no", "off"})
@@ -125,11 +129,13 @@ def cache_config(environ: Mapping[str, str]) -> dict:
 def secret_key(environ: Mapping[str, str], debug: bool) -> str:
     """Return DJANGO_SECRET_KEY; only debug mode may fall back to a known key."""
     key = environ.get("DJANGO_SECRET_KEY", "").strip()
-    if key:
-        return key
     if debug:
-        return DEVELOPMENT_SECRET_KEY
-    raise ImproperlyConfigured("Set DJANGO_SECRET_KEY when DJANGO_DEBUG is off.")
+        return key or DEVELOPMENT_SECRET_KEY
+    if not key or key in PUBLIC_DEVELOPMENT_KEYS:
+        raise ImproperlyConfigured(
+            "Set DJANGO_SECRET_KEY to a private key when DJANGO_DEBUG is off."
+        )
+    return key
 
 
 def security_settings(environ: Mapping[str, str], debug: bool) -> dict:
