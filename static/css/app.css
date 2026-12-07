@@ -1,2 +1,23 @@
 body { min-height: 100vh; }
 .card { border: 1px solid #dee2e6; box-shadow: none; }
+
+.skip-link { position: absolute; top: .5rem; left: .5rem; z-index: 1080; padding: .5rem 1rem; background: #fff; color: #000; }
+.page-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; margin-bottom: 1.5rem; }
+
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; margin: 0 0 1.5rem; }
+.stat { padding: 1rem; }
+.stat dt { font-size: .875rem; font-weight: 400; color: var(--bs-secondary-color); }
+.stat dd { margin: 0; }
+.stat-value { font-size: 2rem; font-weight: 600; line-height: 1.2; }
+
+.stat-value, .table .text-end { font-variant-numeric: tabular-nums; }
+.definitions dl > div { display: flex; flex-wrap: wrap; gap: 0 .35rem; }
+.definitions dt { font-weight: 600; }
+.definitions dt::after { content: ":"; }
+.definitions dd { margin: 0; }
+
+@media (max-width: 575.98px) {
+  .card-body { padding: .75rem; }
+  .table { font-size: .875rem; }
+  .table > :not(caption) > * > * { padding-left: .2rem; padding-right: .2rem; }
+}

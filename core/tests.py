@@ -39,10 +39,18 @@ class DashboardTests(TestCase):
         self.client.force_login(user)
         response = self.client.get(reverse("dashboard"))
         self.assertTemplateUsed(response, "core/dashboard.html")
-        self.assertContains(response, '<h2 class="h5">Westeros</h2>', html=True)
-        self.assertContains(response, "Country officer")
+        country_url = reverse("country-dashboard", args=[westeros.pk])
+        self.assertContains(
+            response,
+            f'<tr><th scope="row"><a href="{country_url}">Westeros</a>'
+            '<span class="d-block small fw-normal text-body-secondary">'
+            "Country officer</span></th>"
+            '<td class="text-end">0</td><td class="text-end">0</td>'
+            '<td class="text-end">0</td></tr>',
+            html=True,
+        )
         self.assertNotContains(response, "Essos")
-        self.assertNotContains(response, "Open Django admin")
+        self.assertNotContains(response, f'href="{reverse("admin:index")}"')
 
     def test_signed_in_user_without_assignments_sees_guidance(self):
         user = get_user_model().objects.create_user("viewer", is_staff=True)
@@ -51,6 +59,25 @@ class DashboardTests(TestCase):
         self.assertContains(response, "No country assigned")
         self.assertContains(response, "Contact your platform operator")
         self.assertContains(response, f'href="{reverse("admin:index")}"')
+
+    def test_admin_header_links_to_the_dashboard(self):
+        user = get_user_model().objects.create_user(
+            "viewer", password="x-pass-123", is_staff=True
+        )
+        self.client.force_login(user)
+        for url in (
+            reverse("admin:index"),
+            reverse("admin:records_beneficiaryrecord_changelist"),
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(
+                response, f'<a href="{reverse("dashboard")}">Dashboard</a>', html=True
+            )
+            self.assertNotContains(response, "View site")
+            # The standard user links are kept.
+            self.assertContains(response, "Change password")
+            self.assertContains(response, 'id="logout-form"')
 
 
 class SessionLoginTests(TestCase):
@@ -88,7 +115,9 @@ def test_valid_credentials_issue_access_and_refresh_tokens(api_client):
     access = AccessToken(response.data["access"])
     refresh = RefreshToken(response.data["refresh"])
     assert access["user_id"] == refresh["user_id"] == str(user.pk)
-    assert access["exp"] - access["iat"] == timedelta(minutes=10).total_seconds()
+    # Simple JWT dates the access expiry from the pair's issue time, while the
+    # access token's own iat can fall one second later.
+    assert access["exp"] - refresh["iat"] == timedelta(minutes=10).total_seconds()
     assert refresh["exp"] - refresh["iat"] == timedelta(days=1).total_seconds()
 
 
@@ -228,6 +257,8 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
         "/api/v1/auth/token/": {"post"},
         "/api/v1/countries/": {"get"},
         "/api/v1/countries/{id}/": {"get"},
+        "/api/v1/countries/{id}/dashboard/": {"get"},
+        "/api/v1/dashboard/": {"get"},
         "/api/v1/records/": {"get", "post"},
         "/api/v1/records/{id}/": {"get"},
     }

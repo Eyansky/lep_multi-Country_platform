@@ -1,0 +1,9 @@
+<section class="definitions mt-4" aria-labelledby="definitions-heading">
+  <h2 id="definitions-heading" class="h6">How these numbers are counted</h2>
+  <dl class="small mb-1">
+    {% for metric in definitions %}
+      <div><dt>{{ metric.label }}</dt><dd>{{ metric.definition }}</dd></div>
+    {% endfor %}
+  </dl>
+  <p class="small text-body-secondary mb-0">Counted from stored records at <time datetime="{{ generated_at|date:'c' }}">{{ generated_at|date:"j M Y, H:i T" }}</time>.</p>
+</section>

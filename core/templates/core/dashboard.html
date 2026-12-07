@@ -1,37 +1,81 @@
 {% extends "core/base.html" %}
-{% block title %}Country access | VE Operations{% endblock %}
+{% block title %}{% if overview %}LEP overview{% else %}Your countries{% endif %} | VE Operations{% endblock %}
 {% block content %}
-<h1 class="h3 mb-4">Country access</h1>
-{% if countries %}
-<div class="row g-3">
-  {% for country in countries %}
-  <div class="col-md-4">
-    <div class="card h-100">
-      <div class="card-body">
-        <h2 class="h5">{{ country.name }}</h2>
-        <p class="mb-0">
-          {% if country.viewer_role == "hq" %}
-            LEP administrator (read only)
-          {% elif country.viewer_role == "country_admin" %}
-            Country administrator
-          {% else %}
-            Country officer
-          {% endif %}
-        </p>
-      </div>
+{% if overview %}
+<header class="page-header">
+  <h1 class="h3 mb-0">LEP overview</h1>
+  <p class="text-body-secondary mb-0">Your role: {% include "core/role_label.html" with role="hq" %}</p>
+</header>
+
+<dl class="stat-grid" aria-label="Totals across active countries">
+  <div class="stat card"><dt>{{ metrics.registrations.label }}</dt><dd class="stat-value">{{ overview.totals.registrations }}</dd></div>
+  <div class="stat card"><dt>{{ metrics.active_beneficiaries.label }}</dt><dd class="stat-value">{{ overview.totals.active_beneficiaries }}</dd></div>
+  <div class="stat card"><dt>{{ metrics.pending_reviews.label }}</dt><dd class="stat-value">{{ overview.totals.pending_reviews }}</dd></div>
+</dl>
+
+<div class="card">
+  <div class="card-body">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <caption class="caption-top h5 text-body">Active countries</caption>
+        <thead>
+          <tr>
+            <th scope="col">Country</th>
+            <th scope="col" class="text-end">{{ metrics.registrations.label }}</th>
+            <th scope="col" class="text-end">{{ metrics.active_beneficiaries.label }}</th>
+            <th scope="col" class="text-end">{{ metrics.pending_reviews.label }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for country in overview.countries %}
+          <tr><th scope="row"><a href="{% url 'country-dashboard' country.pk %}">{{ country.name }}</a></th><td class="text-end">{{ country.registrations }}</td><td class="text-end">{{ country.active_beneficiaries }}</td><td class="text-end">{{ country.pending_reviews }}</td></tr>
+          {% empty %}
+          <tr><td colspan="4">No active countries yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
     </div>
   </div>
-  {% endfor %}
 </div>
+{% include "core/metric_definitions.html" with generated_at=overview.generated_at %}
+
+{% elif countries %}
+<header class="page-header">
+  <h1 class="h3 mb-0">Your countries</h1>
+  <p class="text-body-secondary mb-0">Open a country to see its records and breakdowns.</p>
+</header>
+
+<div class="card">
+  <div class="card-body">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <caption class="visually-hidden">Countries assigned to you</caption>
+        <thead>
+          <tr>
+            <th scope="col">Country and your role</th>
+            <th scope="col" class="text-end">{{ metrics.registrations.label }}</th>
+            <th scope="col" class="text-end">{{ metrics.active_beneficiaries.label }}</th>
+            <th scope="col" class="text-end">{{ metrics.pending_reviews.label }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for country in countries %}
+          <tr><th scope="row"><a href="{% url 'country-dashboard' country.pk %}">{{ country.name }}</a><span class="d-block small fw-normal text-body-secondary">{% include "core/role_label.html" with role=country.viewer_role %}</span></th><td class="text-end">{{ country.registrations }}</td><td class="text-end">{{ country.active_beneficiaries }}</td><td class="text-end">{{ country.pending_reviews }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% include "core/metric_definitions.html" %}
+
 {% else %}
+<h1 class="h3 mb-4">Your countries</h1>
 <div class="card">
   <div class="card-body">
     <h2 class="h5">No country assigned</h2>
     <p class="mb-0">Contact your platform operator to request access.</p>
   </div>
 </div>
-{% endif %}
-{% if request.user.is_staff %}
-<a class="btn btn-outline-primary mt-4" href="{% url 'admin:index' %}">Open Django admin</a>
 {% endif %}
 {% endblock %}

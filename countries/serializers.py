@@ -4,6 +4,13 @@ from rest_framework import serializers
 
 from .models import Country, CountryConfig
 
+PublicRole = Literal["lep_admin", "country_admin", "country_officer"]
+
+
+def public_role(viewer_role) -> PublicRole:
+    """Name the HQ viewer role as API clients see it."""
+    return "lep_admin" if viewer_role == "hq" else viewer_role
+
 
 class CountryIdentitySerializer(serializers.ModelSerializer):
     class Meta:
@@ -17,10 +24,8 @@ class CountryListSerializer(CountryIdentitySerializer):
     class Meta(CountryIdentitySerializer.Meta):
         fields = (*CountryIdentitySerializer.Meta.fields, "my_role")
 
-    def get_my_role(
-        self, country
-    ) -> Literal["lep_admin", "country_admin", "country_officer"]:
-        return "lep_admin" if country.viewer_role == "hq" else country.viewer_role
+    def get_my_role(self, country) -> PublicRole:
+        return public_role(country.viewer_role)
 
 
 class CountryConfigSerializer(serializers.ModelSerializer):
