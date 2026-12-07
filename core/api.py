@@ -1,10 +1,17 @@
+from contextlib import contextmanager
+
 from django.conf import settings
-from rest_framework import exceptions
+from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import exceptions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission
+from rest_framework.settings import api_settings
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import exception_handler
 from rest_framework_simplejwt.exceptions import InvalidToken
+
+from .exceptions import InvalidTransition
 
 STATUS_ERROR_CODES = {
     400: "bad_request",
@@ -13,6 +20,7 @@ STATUS_ERROR_CODES = {
     404: "not_found",
     405: "method_not_allowed",
     406: "not_acceptable",
+    409: "conflict",
     415: "unsupported_media_type",
     429: "throttled",
 }
@@ -29,6 +37,7 @@ ERROR_MESSAGES = {
     "not_found": "Not found.",
     "method_not_allowed": "This method is not allowed.",
     "not_acceptable": "The requested response format is unavailable.",
+    "conflict": "This action is not allowed in the target's current state.",
     "unsupported_media_type": "The request content type is unsupported.",
     "throttled": "Request limit reached. Try again after the indicated wait.",
     "request_error": "The request could not be completed.",
@@ -63,6 +72,34 @@ def api_exception_handler(exc, context):
         error["details"] = response.data
     response.data = {"error": error}
     return response
+
+
+class Conflict(exceptions.APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "conflict"
+    default_detail = ERROR_MESSAGES["conflict"]
+
+
+@contextmanager
+def domain_errors():
+    """Translate a domain operation's refusals into API errors.
+
+    Django's PermissionDenied passes through: DRF already answers it with 403.
+    """
+    try:
+        yield
+    except ObjectDoesNotExist as error:
+        raise exceptions.NotFound from error
+    except InvalidTransition as error:
+        raise Conflict from error
+    except DjangoValidationError as error:
+        # Keep the documented details shape: field names map to message lists.
+        details = (
+            error.message_dict
+            if hasattr(error, "error_dict")
+            else {api_settings.NON_FIELD_ERRORS_KEY: error.messages}
+        )
+        raise exceptions.ValidationError(details) from error
 
 
 class TokenObtainRateThrottle(AnonRateThrottle):

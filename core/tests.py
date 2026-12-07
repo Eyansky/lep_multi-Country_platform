@@ -3,12 +3,15 @@ from datetime import timedelta
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework import exceptions
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from accounts.models import CountryMembership, User
-from core.api import api_exception_handler
+from core.api import Conflict, api_exception_handler, domain_errors
+from core.exceptions import InvalidTransition
 from countries.models import Country, CountryConfig
 
 
@@ -210,6 +213,51 @@ def test_bearer_errors_separate_missing_and_invalid_tokens_only(api_client):
                 "message": "Valid authentication credentials are required.",
             }
         }
+
+
+def test_conflict_uses_the_api_envelope():
+    response = api_exception_handler(Conflict(), {})
+
+    assert response.status_code == 409
+    assert response.data == {
+        "error": {
+            "code": "conflict",
+            "message": "This action is not allowed in the target's current state.",
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("domain_error", "api_error", "detail"),
+    [
+        (User.DoesNotExist(), exceptions.NotFound, None),
+        (InvalidTransition(), Conflict, None),
+        (
+            ValidationError({"note": "Too long."}),
+            exceptions.ValidationError,
+            {"note": ["Too long."]},
+        ),
+        (
+            ValidationError("Not allowed."),
+            exceptions.ValidationError,
+            {"non_field_errors": ["Not allowed."]},
+        ),
+    ],
+)
+def test_domain_refusals_become_api_errors(domain_error, api_error, detail):
+    with pytest.raises(api_error) as raised, domain_errors():
+        raise domain_error
+
+    assert raised.value.__cause__ is domain_error
+    if detail is not None:
+        assert raised.value.detail == detail
+
+
+def test_domain_permission_refusals_pass_through_to_drf():
+    with pytest.raises(PermissionDenied), domain_errors():
+        raise PermissionDenied
+
+    assert api_exception_handler(PermissionDenied(), {}).status_code == 403
 
 
 def test_unexpected_errors_are_left_to_django():
