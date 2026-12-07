@@ -1,7 +1,16 @@
+import os
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+from django.conf import settings
+from django.core.cache.backends.redis import RedisCache
 from django.urls import get_resolver, reverse
+from rest_framework.request import Request
+from rest_framework.test import APIRequestFactory
+
+from core.api import AuthRateThrottle
+from ve_platform import env
 
 GLOBAL = {"anon", "user"}
 # Throttle scopes per route and method. A route budget is always added to
@@ -84,3 +93,31 @@ def test_the_user_budget_still_applies_to_dashboards(api_client, make_user):
         assert api_client.get(reverse("api_v1:country-list")).status_code == 200
 
     assert_throttled(api_client.get(reverse("api_v1:dashboard")))
+
+
+def test_tests_count_in_an_isolated_cache():
+    assert settings.CACHES["default"]["BACKEND"].endswith("LocMemCache")
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_REDIS_URL"), reason="Set TEST_REDIS_URL to use Redis."
+)
+def test_separate_processes_share_one_counter_through_redis():
+    config = env.cache_config({"REDIS_URL": os.environ["TEST_REDIS_URL"]})
+    params = {"KEY_PREFIX": config["KEY_PREFIX"], "OPTIONS": config["OPTIONS"]}
+    # Two clients with their own connection pools stand in for two processes.
+    processes = [RedisCache(config["LOCATION"], params) for _ in range(2)]
+
+    class ProbeThrottle(AuthRateThrottle):
+        scope = f"probe-{uuid4().hex}"
+        rate = "3/minute"
+
+    request = Request(APIRequestFactory().post("/", REMOTE_ADDR="192.0.2.60"))
+    allowed = []
+    for attempt in range(4):
+        throttle = ProbeThrottle()
+        throttle.cache = processes[attempt % 2]
+        allowed.append(throttle.allow_request(request, None))
+
+    processes[0].delete(throttle.get_cache_key(request, None))
+    assert allowed == [True, True, True, False]

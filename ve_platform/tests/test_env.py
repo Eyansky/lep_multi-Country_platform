@@ -105,3 +105,19 @@ class TestDatabaseConfig:
         )
         assert (config["HOST"], config["PORT"]) == ("db.internal", 5433)
         assert config["CONN_HEALTH_CHECKS"] is True
+
+
+class TestCacheConfig:
+    @pytest.mark.parametrize("environ", [{}, {"REDIS_URL": " "}])
+    def test_falls_back_to_process_memory(self, environ):
+        assert env.cache_config(environ) == {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "lep",
+        }
+
+    def test_reads_redis_url(self):
+        config = env.cache_config({"REDIS_URL": "redis://cache.internal:6379/2"})
+        assert config["BACKEND"] == "django.core.cache.backends.redis.RedisCache"
+        assert config["LOCATION"] == "redis://cache.internal:6379/2"
+        assert config["KEY_PREFIX"] == "lep"
+        assert config["OPTIONS"]["socket_timeout"] == 2

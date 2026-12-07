@@ -74,6 +74,9 @@ AUTH_USER_MODEL = "accounts.User"
 
 DATABASES = {"default": env.database_config(os.environ, BASE_DIR)}
 
+# Request-limit counters; shared across processes when REDIS_URL is set.
+CACHES = {"default": env.cache_config(os.environ)}
+
 AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"

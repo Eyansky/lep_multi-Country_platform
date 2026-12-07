@@ -79,3 +79,25 @@ def database_config(environ: Mapping[str, str], base_dir: Path) -> dict:
     default_url = f"sqlite:///{base_dir / 'db.sqlite3'}"
     url = environ.get("DATABASE_URL", "").strip() or default_url
     return dj_database_url.parse(url, conn_max_age=60, conn_health_checks=True)
+
+
+def cache_config(environ: Mapping[str, str]) -> dict:
+    """Build the cache that holds request-limit counters.
+
+    With ``REDIS_URL`` every application process counts in one shared Redis.
+    Without it each process keeps its own in-memory counters, which suits a
+    single development server only.
+    """
+    url = environ.get("REDIS_URL", "").strip()
+    if not url:
+        return {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "lep",
+        }
+    return {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": url,
+        "KEY_PREFIX": "lep",
+        # Fail fast instead of holding requests when Redis is unreachable.
+        "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
+    }
