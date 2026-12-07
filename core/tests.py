@@ -60,6 +60,25 @@ class DashboardTests(TestCase):
         self.assertContains(response, "Contact your platform operator")
         self.assertContains(response, f'href="{reverse("admin:index")}"')
 
+    def test_admin_header_links_to_the_dashboard(self):
+        user = get_user_model().objects.create_user(
+            "viewer", password="x-pass-123", is_staff=True
+        )
+        self.client.force_login(user)
+        for url in (
+            reverse("admin:index"),
+            reverse("admin:records_beneficiaryrecord_changelist"),
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(
+                response, f'<a href="{reverse("dashboard")}">Dashboard</a>', html=True
+            )
+            self.assertNotContains(response, "View site")
+            # The standard user links are kept.
+            self.assertContains(response, "Change password")
+            self.assertContains(response, 'id="logout-form"')
+
 
 class SessionLoginTests(TestCase):
     def test_login_and_logout_round_trip(self):
