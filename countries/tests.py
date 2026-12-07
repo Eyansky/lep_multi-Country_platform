@@ -6,6 +6,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -419,3 +420,33 @@ def test_country_list_rejects_unknown_query_parameters(api_client):
     assert response.status_code == 400
     assert response.data["error"]["details"] == {"search": ["Unknown query parameter."]}
     assert api_client.get(url, {"page": 1, "page_size": 5}).status_code == 200
+
+
+@pytest.mark.django_db
+def test_country_list_and_detail_query_counts_do_not_grow_with_results(api_client):
+    user = User.objects.create_user("query-viewer")
+    api_client.force_authenticate(user)
+
+    def add_country(code, role):
+        country = Country.objects.create(code=code, name=code, is_active=True)
+        CountryConfig.objects.create(country=country)
+        CountryMembership.objects.create(user=user, country=country, role=role)
+        return country
+
+    def query_count(url):
+        with CaptureQueriesContext(connection) as queries:
+            assert api_client.get(url).status_code == 200
+        return len(queries.captured_queries)
+
+    list_url = reverse("api_v1:country-list")
+    first = add_country("AAA", Role.OFFICER)
+    detail_url = reverse("api_v1:country-detail", args=[first.pk])
+    # Warm the user's permission cache so only per-request queries are compared.
+    api_client.get(list_url)
+    one = (query_count(list_url), query_count(detail_url))
+    add_country("BBB", Role.ADMIN)
+    add_country("CCC", Role.OFFICER)
+    three = (query_count(list_url), query_count(detail_url))
+
+    assert api_client.get(list_url).data["count"] == 3
+    assert three == one

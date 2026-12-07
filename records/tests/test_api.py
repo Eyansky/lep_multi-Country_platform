@@ -2,10 +2,13 @@ from datetime import date
 
 import pytest
 from django.contrib.auth.models import Group
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from accounts.models import CountryMembership, User
 from countries.apps import HQ_GROUP
+from countries.models import Country
 from records.models import AuditEvent, BeneficiaryRecord, District, Program
 
 Role = CountryMembership.Role
@@ -434,3 +437,50 @@ def test_record_write_budget_applies_in_addition_to_the_user_budget(
     assert read_denied.data["error"]["code"] == "throttled"
     assert not BeneficiaryRecord.objects.exists()
     assert not AuditEvent.objects.exists()
+
+
+def captured_sql(client, url):
+    with CaptureQueriesContext(connection) as queries:
+        response = client.get(url)
+    assert response.status_code == 200
+    return response, [query["sql"] for query in queries.captured_queries]
+
+
+def test_record_list_and_detail_fetch_references_with_the_record_query(
+    api_client, officer, record_fields
+):
+    api_client.force_authenticate(user=officer)
+    list_url = reverse("api_v1:record-list")
+    first = BeneficiaryRecord.objects.create(**record_fields)
+    # Warm the user's permission cache so only per-request queries are compared.
+    api_client.get(list_url)
+    _, one_record = captured_sql(api_client, list_url)
+
+    country = record_fields["country"]
+    for number in range(2, 6):
+        BeneficiaryRecord.objects.create(
+            **{
+                **record_fields,
+                "beneficiary_reference": f"LEP-{number:03d}",
+                "district": District.objects.create(
+                    country=country, name=f"District {number}"
+                ),
+                "program": Program.objects.create(
+                    country=country, name=f"Program {number}"
+                ),
+            }
+        )
+    response, five_records = captured_sql(api_client, list_url)
+    _, detail = captured_sql(
+        api_client, reverse("api_v1:record-detail", args=[first.pk])
+    )
+
+    assert response.data["count"] == 5
+    assert len(five_records) == len(one_record)
+    reference_tables = {
+        f'"{model._meta.db_table}"' for model in (Country, District, Program)
+    }
+    for sql in (*five_records, *detail):
+        # Nested references must be joined, never loaded by a query of their own.
+        primary_table = sql.split(" FROM ", 1)[1].split(" ", 1)[0]
+        assert primary_table not in reference_tables, sql
