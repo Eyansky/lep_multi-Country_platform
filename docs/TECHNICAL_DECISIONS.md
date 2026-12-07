@@ -61,3 +61,27 @@ Shared rate-limit counters do not depend on this design.
 - *Including email.* Contact details would help in a real deployment, but the prototype has no messaging feature, so the field adds disclosure without a use.
 
 **Trade-offs.** Directory filtering uses subqueries on the membership table rather than a single join. This keeps scope and counts exact. It relies on the membership indexes planned for the isolation and performance work.
+
+## Country operations
+
+**Context.** Essos registrations wait for an administrator's approval, and country administrators must be able to suspend and reactivate their officers. These are the only business writes after registration. They must be correct when two people act at once and when access changes mid-request, and the audit trail must match what happened.
+
+**Decision.**
+
+- Each operation is one domain function: `review_record` in `records/services.py` and `set_officer_membership_active` in `accounts/services.py`. The API endpoints, the admin bulk actions and the record page's review panel all call it, so validation, authority and audit cannot drift between entry points.
+- Each operation runs in one transaction and locks two rows. It locks the acting account (`lock_active_user`) first. Operators lock that same row when they change an assignment, so a revocation or demotion settles before authority is checked. It then locks the target row alone with `SELECT … FOR UPDATE OF` that table. PostgreSQL cannot lock the nullable side of an outer join, and the review must not wait on the reviewer, country or reference rows.
+- Authority and state are checked again after the locks. The checks run in a fixed order: a target outside the caller's scope is not found (`404`). A visible target the caller does not administer is refused (`403`). A target in the wrong state is an invalid transition (`409`). Request validation, such as the review note, comes last. A caller who may not act therefore learns nothing from validation messages.
+- Reviews never consult the current approval rule. The rule decided the record's first status at registration. A pending record can still be reviewed after the country stops requiring approval, and the audit event records the rule at review time. Active and rejected records are final.
+- The optional review note is stored only in the review's audit metadata. The record schema stays unchanged, and the note is never exposed in record responses.
+- Officer suspension changes one membership's activity. It never touches the person's other memberships, account status, groups or permissions, so an LEP administrator with a suspended local officer role keeps HQ read access. Only another person's officer membership in a country the caller administers can change.
+- Each change writes one audit event in the same transaction. Membership changes also write a `MembershipChange` row, so a membership's history lists operator provisioning and local suspensions together. If the audit write fails, the whole change rolls back.
+- Record responses expose the reviewer as `{id, username}`. The username is annotated in the record query, so list and detail remain one query and the reviewer's account row is never loaded.
+
+**Alternatives considered.**
+
+- *A status field editable in the admin change form.* This is simple, but it bypasses the locked operation, the authority checks and the audit event, and it allows final states to be edited.
+- *A note column on the record.* It is easy to display, but it puts free text on an operational row that every list query reads. Audit metadata keeps the reason with the decision.
+- *Using the operator's assignment editor for suspensions.* Operators already edit memberships, but a country administrator must not be able to change roles, add assignments or touch other countries. A narrow operation limits them to the one allowed change.
+- *Returning `404` for every refusal.* This hides more, but administrators and HQ can already see the records and memberships they are refused, so `403` describes the refusal honestly without disclosing anything new.
+
+**Trade-offs.** Bulk admin actions run one transaction per row, so a mixed selection can partly succeed. The message reports how many succeeded and how many were skipped instead of refusing the whole batch. Locking the actor's row serializes one person's concurrent writes, which is acceptable at this volume.
