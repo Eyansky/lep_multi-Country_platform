@@ -37,8 +37,10 @@ The seeded demo gives these results for the four accounts that cover each kind o
 | `GET /api/v1/dashboard/` | 200 | 403 | 403 | 403 |
 | `GET /api/v1/countries/{id}/dashboard/` for Essos / Westeros | 200 / 200 | 200 / 404 | 200 / 404 | 200 / 200 |
 | `GET /api/v1/users/` | 200: 10 people | 200: 4 people | 403 | 200: 4 people |
+| `POST /api/v1/records/{id}/approve/` for a pending Essos record | 403 | 200 | 403 | 200 |
+| `POST /api/v1/memberships/{id}/suspend/` then `/reactivate/` for `regional_officer` in Essos | 403 / 403 | 200 / 200 | 403 / 403 | 200 / 200 |
 
-A refused registration leaves the record and audit counts unchanged.
+A refused registration, review or membership change leaves the records, memberships and audit events unchanged.
 
 ### Record filters
 

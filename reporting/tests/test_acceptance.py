@@ -1,4 +1,4 @@
-"""The seeded dashboard figures, before and after an Essos registration."""
+"""The seeded dashboard figures through an Essos registration and its approval."""
 
 from zoneinfo import ZoneInfo
 
@@ -109,3 +109,22 @@ def test_seeded_dashboards_follow_a_secure_country_registration(
     denied = api_client.get(reverse("api_v1:dashboard"), **officer_token)
     assert denied.status_code == 403
     assert denied.data["error"]["code"] == "permission_denied"
+
+    # essos_admin approves the registration in Django admin: 301/291/10.
+    approved = client.post(
+        reverse("admin:records_beneficiaryrecord_changelist"),
+        {"action": "approve_selected", "_selected_action": [response.data["id"]]},
+    )
+    assert approved.status_code == 302
+    assert hq_api_figures(api_client, hq_token) == (
+        (301, 291, 10),
+        {"ESS": (86, 76, 10), **unchanged},
+    )
+    assert_html_figures(client, essos_page, (*labels, "Rejected"), (86, 76, 10, 0))
+    assert figures(api_client.get(essos_api, **officer_token).data["totals"]) == (
+        86,
+        76,
+        10,
+    )
+    assert client.login(username="lep_admin", password=demo_password)
+    assert_html_figures(client, reverse("dashboard"), labels, (301, 291, 10))
