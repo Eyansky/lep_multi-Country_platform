@@ -1,42 +1,7 @@
 import pytest
-from django.contrib.auth.models import Group
 
-from accounts.models import CountryMembership, User
-from countries.apps import HQ_GROUP
-from countries.models import Country, CountryConfig
+from accounts.models import User
 from records.models import BeneficiaryRecord, District, Program
-
-PASSWORD = "example-password"
-
-
-@pytest.fixture
-def make_country():
-    def create(code, name, *, configured=True, **fields):
-        country = Country.objects.create(
-            code=code, name=name, **{"is_active": True, **fields}
-        )
-        if configured:
-            CountryConfig.objects.create(country=country)
-        return country
-
-    return create
-
-
-@pytest.fixture
-def make_user():
-    """Create a user with (country, role) or (country, role, active) assignments."""
-
-    def create(username, *assignments, hq=False, **fields):
-        user = User.objects.create_user(username, password=PASSWORD, **fields)
-        for country, role, *active in assignments:
-            CountryMembership.objects.create(
-                user=user, country=country, role=role, is_active=active != [False]
-            )
-        if hq:
-            user.groups.add(Group.objects.get(name=HQ_GROUP))
-        return user
-
-    return create
 
 
 @pytest.fixture

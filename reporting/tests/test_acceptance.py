@@ -1,43 +1,16 @@
 """The seeded dashboard figures, before and after an Essos registration."""
 
-from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from django.core.management import call_command
 from django.urls import reverse
 from django.utils import timezone
 from pytest_django.asserts import assertContains
 
-from accounts.models import User
-from countries.models import Country
 from records.models import District, Program
 
 pytestmark = pytest.mark.django_db
-DEMO_PASSWORD = "local-demo-test"
 COUNTS = ("registrations", "active_beneficiaries", "pending_reviews")
-
-
-@pytest.fixture
-def seeded(settings, django_capture_on_commit_callbacks):
-    settings.DEBUG = True
-    operator = User.objects.create_superuser("operator")
-    with (
-        patch.dict("os.environ", {"DEMO_PASSWORD": DEMO_PASSWORD}),
-        django_capture_on_commit_callbacks(execute=True),
-    ):
-        call_command("seed_demo", operator=operator.username, stdout=None)
-    return {country.code: country for country in Country.objects.all()}
-
-
-def bearer(api_client, username):
-    response = api_client.post(
-        reverse("api_v1:token-obtain"),
-        {"username": username, "password": DEMO_PASSWORD},
-        format="json",
-    )
-    assert response.status_code == 200
-    return {"HTTP_AUTHORIZATION": f"Bearer {response.data['access']}"}
 
 
 def figures(data):
@@ -63,12 +36,12 @@ def assert_html_figures(client, url, labels, values):
 
 
 def test_seeded_dashboards_follow_a_secure_country_registration(
-    seeded, api_client, client
+    seeded_demo, bearer, demo_password, api_client, client
 ):
-    essos = seeded["ESS"]
+    essos = seeded_demo["ESS"]
     labels = ("Registrations", "Active beneficiaries", "Pending reviews")
-    hq_token = bearer(api_client, "lep_admin")
-    officer_token = bearer(api_client, "essos_officer")
+    hq_token = bearer("lep_admin")
+    officer_token = bearer("essos_officer")
     essos_api = reverse("api_v1:country-dashboard", args=[essos.pk])
     essos_page = reverse("country-dashboard", args=[essos.pk])
     unchanged = {"WES": (120, 120, 0), "ULT": (95, 95, 0)}
@@ -78,7 +51,7 @@ def test_seeded_dashboards_follow_a_secure_country_registration(
         (300, 290, 10),
         {"ESS": (85, 75, 10), **unchanged},
     )
-    assert client.login(username="lep_admin", password=DEMO_PASSWORD)
+    assert client.login(username="lep_admin", password=demo_password)
     assert_html_figures(client, reverse("dashboard"), labels, (300, 290, 10))
     before = api_client.get(essos_api, **officer_token).data
     assert figures(before["totals"]) == (85, 75, 10)
@@ -111,8 +84,8 @@ def test_seeded_dashboards_follow_a_secure_country_registration(
         assertContains(
             client.get(reverse("dashboard")),
             f'<tr><th scope="row"><a href="'
-            f'{reverse("country-dashboard", args=[seeded[code].pk])}">'
-            f"{seeded[code].name}</a></th>"
+            f'{reverse("country-dashboard", args=[seeded_demo[code].pk])}">'
+            f"{seeded_demo[code].name}</a></th>"
             + "".join(f'<td class="text-end">{value}</td>' for value in values)
             + "</tr>",
             html=True,
@@ -129,7 +102,7 @@ def test_seeded_dashboards_follow_a_secure_country_registration(
     assert after["recent_registrations"]["count"] == (
         before["recent_registrations"]["count"] + 1
     )
-    assert client.login(username="essos_admin", password=DEMO_PASSWORD)
+    assert client.login(username="essos_admin", password=demo_password)
     assert_html_figures(client, essos_page, (*labels, "Rejected"), (86, 75, 11, 0))
 
     # The country token cannot read the consolidated dashboard.
