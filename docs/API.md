@@ -1,6 +1,6 @@
 # LEP API reference
 
-Use `/api/v1/` with JSON requests and responses. Paths end in a slash. IDs are integers, dates use `YYYY-MM-DD`, and record creation timestamps use UTC.
+Use `/api/v1/` with JSON requests and responses. Paths end in a slash. IDs are integers, dates use `YYYY-MM-DD`, and record creation timestamps use UTC. Every API response, including tokens and errors, is sent with never-cache headers (`Cache-Control: max-age=0, no-cache, no-store, must-revalidate, private`), so browsers and shared caches do not keep beneficiary data or credentials.
 
 ## Authentication and roles
 

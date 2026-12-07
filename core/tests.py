@@ -231,3 +231,31 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
     read_fields = components["Record"]["properties"]
     assert read_fields["has_verification_reference"]["type"] == "boolean"
     assert "verification_reference" not in read_fields
+
+
+@pytest.mark.django_db
+def test_api_responses_are_never_cached(api_client):
+    User.objects.create_user("officer", password="example-password")
+    token = api_client.post(
+        reverse("api_v1:token-obtain"),
+        {"username": "officer", "password": "example-password"},
+        format="json",
+    )
+    api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token.data['access']}")
+    responses = (
+        token,
+        api_client.get(reverse("api_v1:country-list")),
+        api_client.get(reverse("api_v1:country-detail", args=[100_000])),
+    )
+
+    assert [response.status_code for response in responses] == [200, 200, 404]
+    for response in responses:
+        assert "no-store" in response["Cache-Control"]
+        assert "private" in response["Cache-Control"]
+
+
+def test_non_api_pages_keep_their_own_cache_policy(client):
+    response = client.get(reverse("health"))
+
+    assert response.status_code == 200
+    assert not response.has_header("Cache-Control")
