@@ -1,6 +1,130 @@
 # Technical decisions
 
-Each entry records a decision that the current code implements, the alternatives considered and the trade-offs accepted. An entry is added when its feature is merged.
+Each entry records a decision that the current code implements, the alternatives considered and the trade-offs accepted. Designs that were considered but not built are listed under [Designs not built](#designs-not-built). The answers to the assessment's four reflection questions are under [Engineering reflection](#engineering-reflection).
+
+Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ERD.md](ERD.md), [API.md](API.md) and [records.md](records.md).
+
+## Application structure and tenancy
+
+**Context.** One small team must serve headquarters and three countries now, with more to come. HQ needs consolidated figures, and each country must work without seeing another country's data.
+
+**Decision.**
+
+- One Django project, organized as a modular monolith. `core` holds the browser views and shared API components. `accounts` owns identity and country memberships, `countries` the countries, their configuration and the access policy. `records` owns reference data, beneficiary records and audit events, and `reporting` the dashboard figures. `ve_platform` holds settings and routing.
+- A country is a tenant, and every country shares one PostgreSQL schema. District, program, beneficiary record, audit event and membership rows each carry a required country foreign key.
+- Every entry point applies one policy module, `countries/policy.py`. It decides which countries a user can see (`visible_countries`) and write (`writable_countries`), and scopes any country-owned queryset (`scope_country_rows`) before filtering, ordering or pagination. The API views, the HTML dashboards, the reporting functions and the Django admin's `CountryScopedAdmin` all call it.
+- Objects are looked up inside the caller's scope, so a record, country or membership outside it is indistinguishable from one that does not exist.
+
+**Alternatives considered.**
+
+- *A schema per country (for example `django-tenants`).* Stronger logical separation, but every migration runs once per schema, and HQ figures need queries across schemas.
+- *A database per country.* The strongest separation and the natural answer to a data-residency law, but HQ reporting would then need synchronisation. This remains the path for a country that requires it (see [deployment](#1-how-would-you-deploy-and-maintain-this-application-across-westeros-essos-and-ulthos)).
+- *Separate services per domain or per country.* Independent releases, but network calls and distributed transactions for a domain that fits in one transaction.
+
+**Trade-offs.** HQ reporting is one grouped query and adding a country is a data change. In exchange, isolation depends on every entry point scoping its queries. The policy module, the scoped admin mixin, the tenant isolation matrix (`ve_platform/tests/test_tenant_isolation.py`) and the seven-operation acceptance table (`ve_platform/tests/test_api_acceptance.py`) control that risk. PostgreSQL row-level security would add a database backstop and is the first item for [another week](#4-if-you-had-another-week-to-work-on-this-solution-what-would-you-improve-and-why).
+
+## Country access and roles
+
+**Context.** The brief names three roles. One person can administer one country and work as an officer in another, and HQ must see everything without changing country data. Every role signs in to the Django admin.
+
+**Decision.**
+
+- A custom `accounts.User` model, declared before the first migration, keeps Django's authentication, groups and admin integration.
+- A country role belongs to a `CountryMembership`: one row per user and country, with the role `country_admin` or `country_officer` and its own `is_active`. The database enforces both the uniqueness and the role values.
+- The HQ role is the permission `countries.view_all_countries`, granted through the **LEP Administrators** group. A `post_migrate` handler creates the group and grants the permission idempotently in every environment.
+- HQ is read-only. `writable_countries` returns no country for an HQ account, even when it also holds a local membership, so HQ takes precedence over local roles. The seeded `lep_admin` holds a Westeros officer membership to demonstrate this.
+- A membership grants access only while the user, the membership and the country are active and the country has a recognised workflow configuration. Authority is read from the database on every request. A revoked membership or a deactivated account takes effect on the next request of every session and token.
+- `is_staff` only admits a user to the admin site. It never selects users for the directory or the reports, and it grants no business authority.
+- Account provisioning, groups, countries and configurations belong to the platform operator: a superuser, or staff with `accounts.provision_platform`. Delegated operators can manage only ordinary accounts and can grant only the read-only HQ group.
+
+**Alternatives considered.**
+
+- *A role and country column on the user.* This cannot represent a person who works in two countries.
+- *A Django group per country and role.* The number of groups grows with countries times roles, and the country is encoded in a group name.
+- *Object permissions (`django-guardian`).* Heavier than one membership table with a fixed set of roles.
+
+**Trade-offs.** Each request spends a query or two on authority. The directory decision records the measured counts. In return, revocation takes effect immediately, without logout or token revocation lists.
+
+## Country configuration and workflows
+
+**Context.** Countries must vary without code branches for each country. The brief does not define real workflows, so three illustrative ones were chosen: Westeros registers records as active, Essos requires an administrator's approval, and Ulthos requires a verification reference.
+
+**Decision.**
+
+- Each country has one `CountryConfig` with typed fields: `workflow`, `requires_approval` and `requires_verification_reference`. Registration reads the flags of the selected country. No code compares country names or codes.
+- `workflow` must be a key in the registry in `countries/workflows.py`. The registry currently holds one key, `standard`, which the three flag combinations share. A country whose key is missing or unrecognised grants no access (fail closed).
+- The operator creates a country and its configuration on one admin form. `countries.services.save_country` saves the country inactive, then its configuration, then the requested activity, all in one transaction.
+- A fourth country can be provisioned from data alone. The tests provision one with its own reference data and a working officer (`countries/tests.py`, `records/tests/test_admin.py`).
+
+**Alternatives considered.**
+
+- *A JSON configuration document.* It is flexible, but the database cannot validate it, the admin cannot offer typed fields, and migrations do not show its shape. It was deferred until a setting with no fixed shape exists.
+- *A workflow class per country.* This duplicates behaviour that three flags express, and it gives a reviewer one more seam to understand for no new behaviour.
+- *A rules engine or BPMN product.* Out of proportion to two flags.
+
+**Trade-offs.** Flags suit small variations. A country with a genuinely different process needs a new workflow class and possibly new states, which is described in [reflection 2](#2-how-would-you-accommodate-a-country-introducing-a-substantially-different-operational-workflow). Keeping the registry to one key avoids an abstraction nothing exercises yet.
+
+## Record integrity
+
+**Context.** Country ownership decides who can see a record, so it must not depend on application code alone. The brief suggests reference, country, district, program, status and registration date.
+
+**Decision.**
+
+- Beneficiary references are 3–40 letters, digits or hyphens and unique within a country (`rec_country_ref_uniq`). Each country issues its own references, so the same reference may exist in two countries. A duplicate returns a field error, including when two registrations race.
+- On PostgreSQL, composite foreign keys `(district_id, country_id)` and `(program_id, country_id)` guarantee that a record's district and program belong to its country. A trigger refuses any change of `country_id` on records, districts and programs. `records/migrations/0002_country_ownership.py` and `0003_immutable_country.py` hold the SQL, with reverse operations. The registration service checks the same relationships on every backend and returns friendly field errors.
+- Check constraints limit the status to `pending`, `active` or `rejected` and require the reviewer and the review time to be set together. Countries, districts, programs and the users named on records are protected from deletion while referenced.
+- Registration dates cannot be later than today in the country's time zone. Whitespace-only verification references count as missing.
+- The verification reference is write-only. The API exposes only `has_verification_reference`, and the admin shows only whether one was provided. It is not unique, because the brief gives no rule for identifying one person across registrations.
+- Each live write and its audit event commit in one transaction, and a failed audit write rolls the change back. The 300 seeded records are marked `is_imported` and have no audit events, so imports stay distinct from audited live work.
+
+**Alternatives considered.**
+
+- *Application-only ownership checks.* Simpler migrations, but a direct ORM write or a future code path could store an Essos program on a Westeros record.
+- *A unique verification reference.* It would block double enrolment, but it invents an identity rule the brief does not give, and it would reject legitimate repeats such as a household reference.
+- *An `inactive` status.* No operation produces it, so it was left out of the status constraint.
+
+**Trade-offs.** The composite keys and triggers are PostgreSQL-specific. The SQLite quick-look path relies on the service's checks alone, and the README says so.
+
+## API conventions and authentication
+
+**Context.** The brief requires authenticated APIs between the central dashboard and country operations, sensible status codes and protection of sensitive data.
+
+**Decision.**
+
+- Browser users keep the starter's session login. API clients use short-lived JWTs (Simple JWT). DRF tries the JWT authenticator first, so a request without credentials receives `401` with `WWW-Authenticate` rather than `403`. Session-authenticated writes must send the CSRF token.
+- Every route is versioned under `/api/v1/` and requires authentication by default. Lists use bounded page-number pagination (25 by default, at most 100), and unknown or repeated query parameters return `400` instead of being ignored.
+- An object outside the caller's scope returns `404`, the same as an unknown ID. A visible object the caller may not act on returns `403`, and an action that the object's current state does not allow returns `409`. A registration for a country the caller cannot write returns `403` whether the country is foreign or unknown.
+- Responses use explicit serializers. They never include passwords, verification references, email addresses or permission internals, and every API response is marked `no-store`.
+- drf-spectacular generates the OpenAPI schema, which CI validates. Swagger UI is the only viewer, with self-hosted assets, and it is served only in debug mode.
+- The secure-communication requirement is demonstrated with real credentials: a country user registers a record over the API, and the LEP administrator's own token then reads the HQ dashboard and sees it (`reporting/tests/test_acceptance.py`). The country token is refused on the HQ endpoint. Machine identities for country systems are a [design not built](#designs-not-built).
+
+**Alternatives considered.**
+
+- *DRF's database tokens.* They never expire and must be stored and revoked server-side.
+- *OAuth 2.0 with an external identity provider.* The right production integration, but too heavy for a two-day prototype.
+- *`403` for every refusal.* This would confirm that another country's record exists.
+- *ReDoc alongside Swagger.* A second viewer of the same schema.
+
+**Trade-offs.** Access tokens cannot be revoked before they expire. The [API security controls](#api-security-controls) entry explains why their lifetime is ten minutes and how per-request authority covers deactivation and suspension.
+
+## Settings, serving and release
+
+**Context.** The starter had one settings module with some environment values and no production serving path.
+
+**Decision.**
+
+- One `settings.py` reads every value through small functions in `ve_platform/env.py`, which tests call with different inputs. A local `.env` file fills only values the process environment does not already set. Invalid values stop start-up with a message.
+- PostgreSQL 16 is the database for every shared environment and for CI. SQLite remains a quick look only. Docker Compose provides PostgreSQL and Redis for local development.
+- Shared environments run Gunicorn behind a TLS-terminating proxy. `collectstatic` gathers project, admin and Swagger assets into `staticfiles/` for the proxy to serve. CI runs the deployment check with production values, starts Gunicorn with debug off, and checks the health probe and the HTTPS redirect.
+- Migrations run once per release, before new processes take traffic. CI applies them to an empty PostgreSQL database twice and fails on missing migrations.
+
+**Alternatives considered.**
+
+- *Separate base, development and production settings modules.* Common, but environment differences would then hide in inheritance instead of documented variables.
+- *Serving static files from Django with WhiteNoise.* One fewer moving part, but a proxy is required for TLS anyway, and it serves files more efficiently.
+- *An application container image.* It is the natural next step for deployment, but Compose here provides only the backing services. The prototype is not expected to be production-ready.
+
+**Trade-offs.** Production needs a proxy for TLS, static files and request-size limits. The README lists each of these duties.
 
 ## Dashboard reporting
 
@@ -19,7 +143,7 @@ Each entry records a decision that the current code implements, the alternatives
 | Rejected | Records with status rejected. |
 | Registrations in the last 30 days | Registrations dated within the last 30 days in the country's time zone, including today. |
 
-- PostgreSQL does the counting with grouped, conditional counts. The HQ overview takes one query. A country dashboard takes four: the scoped country lookup, the totals, and the program and district breakdowns. Tests check that these numbers stay the same as countries and records are added.
+- PostgreSQL does the counting with grouped, conditional counts. The HQ overview takes one query. After permissions are loaded, a country dashboard takes two queries. The scoped lookup supplies the time zone. A single `UNION ALL` statement rechecks scope and returns totals, the recent count and the program and district breakdowns. Separate count queries could see different committed registrations within one response. Tests check that these numbers stay the same as countries and records are added.
 - The HQ overview lists every active, configured country, ordered by name. Countries without records show zeros. The totals are the sum of the country rows, so they always agree. Inactive and unconfigured countries are left out.
 - The 30-day window follows the country's own calendar. It covers today in the country's time zone and the 29 days before, compared with each record's registration date.
 - The browser pages and the API call the same functions in `reporting/services.py`, which apply the country policy before counting. The HQ overview refuses any caller without the LEP administrator permission. A country report looks the country up within the caller's visible countries, so an unavailable country returns the same "not found" as an unknown one.
@@ -69,7 +193,7 @@ Shared rate-limit counters do not depend on this design.
 **Decision.**
 
 - Each operation is one domain function: `review_record` in `records/services.py` and `set_officer_membership_active` in `accounts/services.py`. The API endpoints, the admin bulk actions and the record page's review panel all call it, so validation, authority and audit cannot drift between entry points.
-- Each operation runs in one transaction and takes its locks in a fixed order. It locks the acting account (`lock_active_user`) first. Operators lock that same row when they change an assignment, so a revocation or demotion settles before authority is checked. A review then locks the record's country with `SELECT … FOR NO KEY UPDATE`, which waits for an operator's deactivation or configuration change but does not block registrations, whose foreign-key checks take only a key-share lock. Last, it locks the target row alone with `SELECT … FOR UPDATE OF` that table. PostgreSQL cannot lock the nullable side of an outer join, and the review must not wait on the reviewer or reference rows. Every writer takes locks in the order actor, country, target, so two operations cannot deadlock on each other.
+- Each operation runs in one transaction and takes its locks in a fixed order. It locks the acting account (`lock_active_user`) first. Operators lock that same row when they change an assignment, so a revocation or demotion settles before authority is checked. A review then locks the record's country with `SELECT … FOR NO KEY UPDATE`, which waits for an operator's deactivation or configuration change but does not block registrations, whose foreign-key checks take only a key-share lock. Last, it locks the target row alone with `SELECT … FOR UPDATE OF` that table. PostgreSQL cannot lock the nullable side of an outer join, and the review must not wait on the reviewer or reference rows. Taking the actor lock first and the target lock last reduces deadlock risk in the tested operations.
 - Authority and state are checked again after the locks. The checks run in a fixed order: a target outside the caller's scope is not found (`404`). A visible target the caller does not administer is refused (`403`). A target in the wrong state is an invalid transition (`409`). Request validation, such as the review note, comes last. A caller who may not act therefore learns nothing from validation messages.
 - Reviews never consult the current approval rule. The rule decided the record's first status at registration. A pending record can still be reviewed after the country stops requiring approval, and the audit event records the rule at review time. Active and rejected records are final.
 - The optional review note is stored only in the review's audit metadata. The record schema stays unchanged, and the note is never exposed in record responses. The admin record page reads the latest review event to show it, and admin reviews and suspensions also write Django's `LogEntry`, so each object's **History** page lists them.
@@ -99,10 +223,10 @@ Shared rate-limit counters do not depend on this design.
 - Access tokens last 10 minutes and refresh tokens one day. Each refresh returns a new refresh token and blacklists the one sent (simplejwt's blacklist app), so a copied refresh token works at most once. Sign-out blacklists the refresh token. An access token is not revoked by sign-out: it stays valid until it expires, which is why its lifetime is short. Authority is still evaluated on every request, so deactivating an account or suspending a membership takes effect on the next request of every token the person holds, and an inactive or deleted account cannot refresh.
 - Token obtain, refresh and sign-out share one budget of 5 requests per minute per client IP. It counts every request to those routes, including failed sign-ins.
 - Route budgets add to the global ones instead of replacing them. A table test pins every route's budgets: anonymous 30 per minute per IP, user 120 per minute, record writes 30 per minute and dashboards 60 per minute per account.
-- Counters live in Redis when `REDIS_URL` is set. A CI test shows two separate connection pools using up one shared counter. Tests otherwise use an isolated in-memory cache. An unreachable Redis fails requests closed with `500` within two seconds.
+- Counters live in Redis when `REDIS_URL` is set. A CI test shows two separate connection pools using up one shared counter. Tests otherwise use an isolated in-memory cache. An unavailable Redis causes throttled requests to fail closed with `500`. Connect and read timeouts are each two seconds.
 - Client identity comes from the connecting peer. `X-Forwarded-For` and `X-Forwarded-Proto` are trusted only when `TRUSTED_PROXY_COUNT` says controlled proxies set them.
 - Every API error, including unexpected ones, uses the `{"error": {"code", "message"}}` envelope with one fixed message per code. The log for an unexpected error keeps the exception type, route pattern, view, user ID and stack frames. It leaves out the exception message, because database errors quote values such as beneficiary references, and the path, query string, headers and body.
-- With debug off, the secret key is mandatory, HTTPS is enforced except for the health check, cookies are secure, and the API documentation returns `404`. CI runs Django's deployment check with production values.
+- With debug off, startup requires a signing key and rejects both public development values, HTTPS is enforced except for the health check, cookies are secure, and the API documentation returns `404`. CI runs Django's deployment check with production values.
 
 **Alternatives considered.**
 
@@ -155,4 +279,64 @@ On PostgreSQL 16.16, a disposable database held 15,000 synthetic active membersh
 
 PostgreSQL chose the composite index for the count and page queries in the 60-administrator fixture. Both recorded 165 fewer shared buffer hits. At 600 administrators, PostgreSQL chose the existing country foreign-key index, and both plans recorded the same buffer hits. The prefetch used 61 shared buffer hits in both fixtures with either index configuration. These measurements support retaining the composite index for selective lookups.
 
-The proposed `(user, is_active)` index did not change the active-membership query's plan or its 12 shared buffer hits for a user with two assignments. The existing unique `(user, country)` index handled that lookup, so this PR omits the extra index.
+The proposed `(user, is_active)` index did not change the active-membership query's plan or its 12 shared buffer hits for a user with two assignments. The existing unique `(user, country)` index handled that lookup, so the schema omits the extra index.
+
+## Designs not built
+
+These were considered and deliberately left out of the prototype. Each one has a design, so it can be built when a requirement calls for it.
+
+- **Open-ended country settings.** A validated JSON field on `CountryConfig`, added only when a setting has no fixed shape. Until then, typed columns are validated by the database and shown in migrations.
+- **A second workflow class.** Registering a distinct process under its own key, as described in [reflection 2](#2-how-would-you-accommodate-a-country-introducing-a-substantially-different-operational-workflow). No country needs one yet, so the registry holds one key.
+- **Machine identities for country systems.** A service account per country system that cannot use browser sign-in. It would authenticate with client credentials over mutual TLS and read or send only its own country's data. The prototype demonstrates the same boundary with user tokens.
+- **Aggregate snapshots from country deployments.** For a country whose data must stay in-country: signed, idempotent pushes of aggregate figures to HQ, each with a generation time that the HQ dashboard shows as freshness.
+- **Audit immutability.** A PostgreSQL trigger that rejects `UPDATE` and `DELETE` on audit events. Today no code path updates or deletes an audit row, and the admin does not expose audit events, but the database does not forbid it.
+- **A dashboard cache.** Authorize first, cache per country, invalidate after commit. See [Future cache design](#dashboard-reporting).
+- **Row-level security.** PostgreSQL policies on country-owned tables keyed on the request's visible countries, as a backstop beneath application scoping.
+
+## Engineering reflection
+
+### 1. How would you deploy and maintain this application across Westeros, Essos and Ulthos?
+
+**Start with one central deployment.** The prototype runs as one Django application on one PostgreSQL database, and that is how I would start production. CI already gates every revision: lint, migrations on an empty PostgreSQL database, migration drift, the deployment check with production values, schema validation, a setup rehearsal, a Gunicorn smoke test and the full suite at 100% coverage. A release would build one artifact from a green revision and promote it unchanged from staging to production. Environment variables are the only difference between environments.
+
+- **Runtime.** Gunicorn processes sit behind a TLS-terminating proxy that serves the collected static files, enforces request-size limits and applies coarse per-IP limits. A shared Redis holds the request-limit counters, so every process enforces the same budgets.
+- **Database.** Managed PostgreSQL with automated backups and point-in-time recovery. The backups are only trusted once restores are rehearsed on a schedule, into a scratch database, using the same migrate-and-verify checks CI runs.
+- **Schema changes.** Each release runs `migrate` once, before new processes take traffic. Migrations follow expand, backfill, contract: add nullable columns or new tables first, deploy code that writes both shapes, backfill in batches, then remove the old shape in a later release. Old and new processes can then run side by side during a rolling deploy. Large indexes would be built concurrently.
+- **Per-country operations.** Adding or pausing a country is a data change: a country with its configuration, then its reference data and memberships. Deactivating a country removes access on the next request. Each country's time zone governs its date rules and reporting window, so countries keep their own calendars on one platform.
+
+**When a country needs its own infrastructure.** A residency law, unreliable connectivity or a separate operating team would justify it, for that country only. It would run the same artifact in-country, with its own database, and keep beneficiary rows there. HQ would receive authenticated, idempotent aggregate snapshots, each carrying its generation time, and the HQ dashboard would show how fresh each country's figures are. This is a future design. The prototype has one deployment, and its HQ overview reads live rows.
+
+### 2. How would you accommodate a country introducing a substantially different operational workflow?
+
+I would first separate what every country shares from what may vary. Tenant isolation, authentication, the audit trail, the integrity constraints and the API contract are shared and cannot change per country.
+
+1. **A small variation**, such as another required field or a different starting status, becomes a typed flag on `CountryConfig` with a default that keeps every existing country's behaviour. The registration service reads it, and a test pins the unchanged behaviour of the other countries, as the current tests do for the three existing combinations.
+2. **A distinct process**, such as two-stage review with a field visit, becomes a workflow class registered under a new key in `countries/workflows.py`. The class decides validation, the initial status and the allowed transitions. The country's `workflow` then points to the new key. Shared operations keep their locking, authority checks and audit events.
+3. **New states or data** arrive through migrations. The status constraint gains explicit new values, and country-owned detail tables, keyed to the record and its country, hold data that only that process needs. The existing columns are not overloaded.
+4. **Records already in progress** need an explicit rule. Today, a pending record can still finish review after its country stops requiring approval, and a test covers that. A new workflow would get the same treatment: a data migration or a documented rule for each in-flight state, with a test for each one.
+
+Each step comes with tests that the unchanged countries still behave exactly as before.
+
+### 3. What are the biggest architectural or technical risks in your implementation?
+
+| Risk | Evidence in this build | Residual risk |
+|---|---|---|
+| **Missing scoping in a new entry point.** Shared-schema tenancy is only as safe as every query. | One policy module and one admin mixin. Out-of-scope objects return `404`. A matrix test runs every API operation and its admin equivalent as HQ, officer, administrator, mixed-role, inactive and unassigned users, and checks rows, counts, filters, pagination and nested memberships. Unknown query parameters are refused, so a typo cannot silently widen a list. | A future view that skips the policy would pass review only if a test caught it. PostgreSQL row-level security would make that defect visible instead of a leak. |
+| **Configuration changes during live work.** | Registration and review lock the country row, so they wait for an operator's change to the country or its configuration. Pending records can still finish review after the approval rule changes, and the audit event records the rule in force. Countries without a recognised workflow grant no access. | Flags can multiply. A distinct process should become a workflow class, not a fifth flag. |
+| **Cross-table ownership.** | Composite foreign keys keep a record's district and program inside its country, and triggers forbid changing a country. A direct ORM write with a mismatched program raises `IntegrityError` in a test. | These guarantees exist only on PostgreSQL. Audit events identify their target by type and ID, not by a foreign key, and are not protected against updates in the database. |
+| **Concurrent writes.** | Duplicate registrations, competing reviews and competing suspensions are raced on separate PostgreSQL connections: each race has one winner, one audit event and a clean error for the loser. Locks are taken in one order to avoid deadlocks. | Rate-limit counters can overshoot slightly under bursts. Locking the actor serializes one person's writes, which is fine at this volume. |
+| **Deployment availability.** | Health probe exempt from the HTTPS redirect. Fail-closed limits: if Redis is unreachable, rate-limited requests return `500`. Socket timeouts apply per operation. | One database and one deployment are single points of failure. Redis becomes a hard dependency of the API. Backups and restore drills are a deployment responsibility the prototype does not include. |
+
+The first risk is the largest, because a defect there exposes another country's beneficiaries without any error.
+
+### 4. If you had another week to work on this solution, what would you improve and why?
+
+In priority order, by the size of the risk each one removes:
+
+1. **PostgreSQL row-level security** on country-owned tables. It turns an application scoping defect from a cross-country leak into an empty result, which addresses the largest risk.
+2. **Service identities for country systems.** Client-credential authentication over mutual TLS, plus idempotent aggregate snapshots with freshness timestamps. The brief asks for secure communication between the centre and country components, and today that is shown with user tokens.
+3. **Audited corrections and audit immutability.** Records cannot be edited after registration, so mistakes need a controlled correction path with a reason and history. A database trigger should make audit events append-only.
+4. **Operational observability.** Structured logs with request IDs, plus per-country metrics for latency, errors and rate limiting. Without them, operators cannot tell which country is affected without database access.
+5. **A second workflow class with a migration of in-flight records.** This would prove the extension point in reflection 2 with code and tests instead of a description.
+6. **Load tests for the dashboards and lists** at realistic volumes, to decide with measurements whether the cache design or new indexes are needed.
+7. **Per-account sign-in protection.** Lockout with notification, and refresh-token families that revoke every descendant when a spent token is replayed.

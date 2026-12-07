@@ -1,19 +1,19 @@
-# LEP Multi-Country Platform - Starter Project
+# LEP Multi-Country Platform
 
 [![CI](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml)
 [![Coverage](docs/coverage.svg)](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml)
 
-This is a small Django + Bootstrap starter application for the Full-Stack Engineer assessment.
+A Django prototype that lets Let's End Poverty (LEP) headquarters oversee operations in Westeros, Essos and Ulthos while each country works independently. Countries share one PostgreSQL schema, and every request is scoped to the countries its user may see. Each country has its own registration rules, defined in configuration rather than code. The central dashboard counts live records across all countries. The browser dashboards, Django admin and a versioned JSON API all use the same access policy and domain operations.
 
-The UI is intentionally minimal. **Visual design is not a major assessment criterion.** Spend your time on architecture, multi-tenancy, database design, API design, security, tests, Git workflow, and technical documentation.
+Built from the assessment's Django starter. The [documentation](#7-documentation) covers the architecture, database, API and technical decisions. The [five-minute demonstration](#8-five-minute-demonstration) walks through the main behaviour from the seeded demo.
 
 ## 1. Requirements
 
 - Python 3.12
 - pip
-- Docker with Compose, for the PostgreSQL 16 database. Without `DATABASE_URL`, the app falls back to a local SQLite file for a quick look.
+- Docker with Compose, for PostgreSQL 16 and Redis 7. Without `DATABASE_URL`, the app falls back to a local SQLite file for a quick look.
 
-Runtime versions are pinned in `requirements.txt`, including Django 5.2.20, Django REST Framework 3.17.2, Simple JWT, drf-spectacular, its Swagger UI assets, and psycopg. Test tooling is pinned in `requirements-dev.txt`.
+Runtime versions are pinned in `requirements.txt`, including Django 5.2.20, Django REST Framework 3.17.2, Simple JWT, drf-spectacular, its Swagger UI assets, psycopg, the Redis client and Gunicorn. Test tooling is pinned in `requirements-dev.txt`.
 
 ## 2. Run locally
 
@@ -53,7 +53,7 @@ Settings read their values from the process environment through small functions 
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | local SQLite file | Database URL, e.g. `postgresql://lep:lep_local@127.0.0.1:55432/lep`. URL-encode special characters in the password. |
-| `DJANGO_SECRET_KEY` | development-only key in debug mode | Signing key for sessions and API tokens. Required when `DJANGO_DEBUG=False`: start-up stops without it. Set a unique, secret value for any shared environment. |
+| `DJANGO_SECRET_KEY` | development-only key in debug mode | Signing key for sessions and API tokens. Required when `DJANGO_DEBUG=False`: start-up rejects a missing key and both published development values. Set a unique, secret value for any shared environment. |
 | `DJANGO_DEBUG` | `True` | `true/false`, `1/0`, `yes/no` or `on/off`. Any other value stops start-up with an error. |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated host names. Blank entries are ignored. |
 | `API_DOCS_ENABLED` | `True` | Enables Swagger UI and the OpenAPI endpoint when `DJANGO_DEBUG=True`. Both routes return `404` with debug off. |
@@ -67,16 +67,24 @@ Settings read their values from the process environment through small functions 
 | `DEMO_PASSWORD` | generated for new demo users | Optional shared password for accounts created by the local demo commands. Existing passwords are preserved. |
 | `POSTGRES_PASSWORD` | none (required by Compose) | Password for the Compose PostgreSQL container. It must match the password in `DATABASE_URL`. |
 
-Further variables are documented here when the features that use them are implemented.
-
 ### Production settings
 
-Set `DJANGO_DEBUG=False` for any shared environment. Django then requires `DJANGO_SECRET_KEY`, redirects HTTP to HTTPS, sends HSTS, and marks session and CSRF cookies secure and, for sessions, HTTP-only. These cookie flags cannot be turned off outside debug mode. Set `DJANGO_ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` to the public host. Check a configuration with:
+Set `DJANGO_DEBUG=False` for any shared environment. Django then requires `DJANGO_SECRET_KEY`, redirects HTTP to HTTPS, sends HSTS, and marks session and CSRF cookies secure and, for sessions, HTTP-only. These cookie flags cannot be turned off outside debug mode. Set `DJANGO_ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` to the public host. Export the deployment key from your secret manager before checking the configuration:
 
 ```bash
-DJANGO_DEBUG=False DJANGO_SECRET_KEY='<50+ random characters>' DJANGO_ALLOWED_HOSTS=lep.example.org \
+DJANGO_DEBUG=False DJANGO_ALLOWED_HOSTS=lep.example.org \
   python manage.py check --deploy --fail-level WARNING
 ```
+
+Serve a shared environment with Gunicorn, not `runserver`. Apply migrations once per release, before new processes take traffic, and collect static files for the proxy to serve from `staticfiles/` at `/static/`:
+
+```bash
+python manage.py migrate --noinput
+python manage.py collectstatic --noinput
+gunicorn ve_platform.wsgi --bind 127.0.0.1:8000 --workers 3
+```
+
+CI runs the same sequence with production values and checks the health probe and the HTTPS redirect.
 
 - **Proxy.** Terminate TLS at a proxy you control and set `TRUSTED_PROXY_COUNT` to the number of proxies in front of Django. The proxy must overwrite, not pass on, a client's own `X-Forwarded-Proto`. Rate limits then key on the real client address.
 - **Request limits.** Set `REDIS_URL` so every process shares one set of counters. Add coarse per-IP limits at the load balancer or CDN; they also cover the browser login forms, which the API budgets do not.
@@ -208,32 +216,23 @@ Signing in opens the dashboard for your role. The Django admin header links back
 
 - **LEP administrators** see the LEP overview: total registrations, active beneficiaries and pending reviews, then one row per active country with the same three counts. Countries without records show zeros.
 - **Country administrators and officers** see their assigned countries, their role in each and the same counts. An account without an active assignment sees “No country assigned” and is asked to contact the platform operator.
-- **Each country dashboard** shows the viewer's role, the registration, active, pending and rejected counts, registrations in the last 30 days of the country's calendar, and program and district breakdowns. Staff also get links to the Django admin pages they can open for that country.
+- **Each country dashboard** shows the viewer's role, the registration, active, pending and rejected counts, registrations in the last 30 days of the country's calendar, and program and district breakdowns. All counts in a country report are read in one database statement. Staff also get links to the Django admin pages they can open for that country.
 
 After a fresh seed, the overview shows 300 registrations, 290 active beneficiaries and 10 pending reviews: Westeros 120/120/0, Essos 85/75/10 and Ulthos 95/95/0. A new Essos registration starts pending, so the totals become 301/290/11. When `essos_admin` approves it, they become 301/291/10, with Essos at 86/76/10. The dashboards count stored records on each request, and every page states how each number is counted. The [API reference](docs/API.md#dashboards) lists the metric definitions and the matching JSON endpoints.
 
 ## 5. Business context
 
-Let's End Poverty (LEP) operates in Westeros, Essos, and Ulthos. The platform should support country-level operations while allowing a central LEP team to view consolidated information.
+Let's End Poverty (LEP) operates in Westeros, Essos and Ulthos. Headquarters needs a consolidated view, and each country team runs its own operations under its own rules.
 
-For the assessment, use these illustrative figures only:
+The assessment's illustrative figures are reproduced by the seed from stored records. Nothing is hardcoded:
 
-| Country | Illustrative beneficiary count |
-|---|---:|
-| Westeros  | 120 |
-| Essos | 85 |
-| Ulthos | 95 |
+| Country | Illustrative beneficiaries | Seeded records | Registration rule |
+|---|---:|---|---|
+| Westeros | 120 | 120 active | Records start active. |
+| Essos | 85 | 75 active and 10 pending | Records wait for a country administrator's approval. |
+| Ulthos | 95 | 95 active, each with a verification reference | A verification reference is required. |
 
-These assessment figures are reference values for the operational-record seed.
-
-Suggested initial operational record fields (you may justify changes):
-
-- Beneficiary name or reference
-- Country
-- District
-- Program
-- Status
-- Registration date
+Essos shows 85 registrations next to 75 active beneficiaries, because a registration awaiting review is not yet an approved beneficiary ([decision](docs/TECHNICAL_DECISIONS.md#dashboard-reporting)). Each operational record holds the suggested fields: a beneficiary reference, country, district, program, status and registration date. It also holds an optional write-only verification reference and the reviewer.
 
 ## 6. Countries and records API
 
@@ -247,35 +246,119 @@ python manage.py spectacular --validate --fail-on-warn --file /tmp/lep-openapi.y
 
 Requests are rate limited per client IP and per account, with stricter budgets for sign-in, record writes and dashboards. Counters live in Redis when `REDIS_URL` is set, so every process enforces the same budgets. See [Request limits](docs/API.md#request-limits).
 
-## 7. Required documentation
+## 7. Documentation
 
-Add these files (or equivalent documentation):
+| Document | Contents |
+|---|---|
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Architecture diagrams, module boundaries, tenant isolation, country configuration, HQ aggregation, secure API communication and the deployment model. |
+| [ERD.md](docs/ERD.md) | Entity relationship diagram, tables, constraints, indexes and migrations. |
+| [API.md](docs/API.md) | Endpoints, authentication, role rules, filters, verified examples, errors and request limits. |
+| [TECHNICAL_DECISIONS.md](docs/TECHNICAL_DECISIONS.md) | Decisions, alternatives and trade-offs, designs not built, and the answers to the four reflection questions. |
+| [records.md](docs/records.md) | Records schema summary and integrity decisions. |
 
-- `ARCHITECTURE.md`: architecture diagram and explanation of multi-tenancy, country customization, and central aggregation.
-- [TECHNICAL_DECISIONS.md](docs/TECHNICAL_DECISIONS.md) records important choices, alternatives considered, and trade-offs, starting with dashboard reporting.
-- [API.md](docs/API.md) covers endpoints, authentication, permissions, examples, errors, and rate limits.
-- Database ER diagram or schema documentation.
-- Update this README with any additional setup, environment variables, and deployment instructions.
+The reflection answers cover [deployment and maintenance](docs/TECHNICAL_DECISIONS.md#1-how-would-you-deploy-and-maintain-this-application-across-westeros-essos-and-ulthos), [a substantially different workflow](docs/TECHNICAL_DECISIONS.md#2-how-would-you-accommodate-a-country-introducing-a-substantially-different-operational-workflow), [the largest risks](docs/TECHNICAL_DECISIONS.md#3-what-are-the-biggest-architectural-or-technical-risks-in-your-implementation) and [another week of work](docs/TECHNICAL_DECISIONS.md#4-if-you-had-another-week-to-work-on-this-solution-what-would-you-improve-and-why).
 
-## 8. Git expectations
+## 8. Five-minute demonstration
 
-Clone the starter app and work using your personal git repo. Commit changes incrementally using clear messages that describe the change. Do not squash your work into one final commit.
+Start from a fresh seed: run section 2's setup and [Seed the operational demo](#seed-the-operational-demo), then start the server. Look up IDs in the live database, as the commands below do, instead of assuming them. Run the commands from the project root with the virtual environment active.
 
-Note: Your commit history is part of the assessment. It should reflect your actual development process.
+```bash
+BASE=http://127.0.0.1:8000/api/v1
+PASSWORD='<demo password>'
+token() {
+  curl -sS "$BASE/auth/token/" -H 'Content-Type: application/json' \
+    --data "{\"username\":\"$1\",\"password\":\"$PASSWORD\"}" |
+    python -c 'import json, sys; print(json.load(sys.stdin)["access"])'
+}
+get() { curl -sS -w ' [%{http_code}]\n' -H "Authorization: Bearer $1" "$BASE/$2"; }
+post() {
+  curl -sS -w ' [%{http_code}]\n' -H "Authorization: Bearer $1" \
+    -H 'Content-Type: application/json' --data "$3" "$BASE/$2"
+}
+# Prints a value from the JSON on standard input, e.g. pick "['totals']".
+pick() { python -c "import json, sys; print(json.load(sys.stdin)$1)"; }
+# Prints the ID of the country with code $1, as HQ sees it.
+country() {
+  curl -sS -H "Authorization: Bearer $HQ" "$BASE/countries/" |
+    python -c "import json, sys; print(next(c['id'] for c in json.load(sys.stdin)['results'] if c['code'] == '$1'))"
+}
 
-## 9. Scope and time
+# 1. HQ sees 300 registrations, 290 active beneficiaries and 10 pending reviews.
+HQ=$(token lep_admin)
+curl -sS -H "Authorization: Bearer $HQ" "$BASE/dashboard/" | pick "['totals']"
+WES=$(country WES); ESS=$(country ESS); ULT=$(country ULT)
+ESS_DISTRICT=$(curl -sS -H "Authorization: Bearer $HQ" "$BASE/countries/$ESS/dashboard/" | pick "['by_district'][0]['id']")
+ESS_PROGRAM=$(curl -sS -H "Authorization: Bearer $HQ" "$BASE/countries/$ESS/dashboard/" | pick "['by_program'][0]['id']")
+ULT_DISTRICT=$(curl -sS -H "Authorization: Bearer $HQ" "$BASE/countries/$ULT/dashboard/" | pick "['by_district'][0]['id']")
+ULT_PROGRAM=$(curl -sS -H "Authorization: Bearer $HQ" "$BASE/countries/$ULT/dashboard/" | pick "['by_program'][0]['id']")
 
-- Complete the assessment within 2 days of receiving it.
-- The application is not expected to be production-ready.
-- The Bootstrap UI is provided as a convenience. **UI polish and visual design carry little weight in the evaluation.**
-- Prioritize a sound, secure, maintainable implementation and explain anything you could not complete.
+# 2. A Westeros officer sees only Westeros. Reading Essos is 404; writing there is 403.
+OFFICER=$(token westeros_officer)
+get "$OFFICER" countries/
+get "$OFFICER" "countries/$ESS/"
+post "$OFFICER" records/ "{\"country\":$ESS,\"district\":$ESS_DISTRICT,\"program\":$ESS_PROGRAM,\"beneficiary_reference\":\"DEMO-DENIED-1\",\"registration_date\":\"2026-01-15\"}"
 
-## 10. Submission
+# 3. An Essos officer registers over the API. The record is pending and HQ reads 301/290/11.
+ESSOS=$(token essos_officer)
+post "$ESSOS" records/ "{\"country\":$ESS,\"district\":$ESS_DISTRICT,\"program\":$ESS_PROGRAM,\"beneficiary_reference\":\"DEMO-LIVE-1\",\"registration_date\":\"2026-01-15\"}"
+curl -sS -H "Authorization: Bearer $HQ" "$BASE/dashboard/" | pick "['totals']"
+```
 
-Please submit your assessment by sharing a link to your personal Git repository. The repository must be set to public to allow our team to access and review your code and commit history.
+4. Sign in to http://127.0.0.1:8000/admin/ as `essos_admin`. Open **Beneficiary records**, search for `DEMO-LIVE-1`, select it and run **Approve selected pending records**. Then read HQ again: 301/291/10.
 
-Once completed, send the repository link to the email that will be communicated to you, within the two-day assessment period.
+    ```bash
+    curl -sS -H "Authorization: Bearer $HQ" "$BASE/dashboard/" | pick "['totals']"
+    ```
 
-Please ensure that your repository contains all required source code, documentation, and the complete Git commit history.
+5. An Ulthos registration without a verification reference is refused with `400` and a `verification_reference` field error. Nothing is saved.
 
-Thank you for your time and interest. We wish you all the best with the assessment.git sta
+    ```bash
+    ULTHOS=$(token ulthos_officer)
+    post "$ULTHOS" records/ "{\"country\":$ULT,\"district\":$ULT_DISTRICT,\"program\":$ULT_PROGRAM,\"beneficiary_reference\":\"DEMO-NOREF-1\",\"registration_date\":\"2026-01-15\"}"
+    ```
+
+6. As the operator, follow [Walk through role changes with one session](#walk-through-role-changes-with-one-session). Change `demo_user` from Westeros officer to Essos administrator, then refresh the open `demo_user` session: it shows Essos only, without signing in again.
+7. Wait one minute, so the token requests above have left the sign-in budget. Then send six token requests. The first five return `200`, and the sixth returns `429` with a `Retry-After` header.
+
+    ```bash
+    sleep 60
+    for attempt in 1 2 3 4 5 6; do
+      curl -sS -o /dev/null -D - "$BASE/auth/token/" -H 'Content-Type: application/json' \
+        --data "{\"username\":\"lep_admin\",\"password\":\"$PASSWORD\"}" | sed -n '1p;/^[Rr]etry-[Aa]fter/p'
+    done
+    ```
+
+Westeros (120/120/0) and Ulthos (95/95/0) do not change at any step. The [CI badge](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml) links to the runs that test each revision. The automated rehearsal checks the seed and the sixth token request. It approves an existing pending record over the API, which takes HQ to 300/291/9. Steps 3 and 4 above exercise a new registration and approval in Django admin.
+
+## 9. Development workflow
+
+- Each feature was built on its own branch from `develop` and merged through a pull request. Each pull request describes the requirement, the changes, the commands run and their results.
+- `main` holds the starter commits and receives the finished work in one release pull request from `develop`, merged with a merge commit so the feature history stays visible.
+- `develop` and `main` are protected. Changes arrive through pull requests, and the CI check (`Lint, migrate and test on PostgreSQL 16`) must pass before merging.
+- Commit messages use a type, a scope and an imperative subject, such as `feat(records): add country-scoped beneficiary registration`. Each feature commit includes its tests and, where relevant, its migration.
+
+## 10. Changes to the starter application
+
+| Area | Starter | Now | Reason |
+|---|---|---|---|
+| Database | SQLite | PostgreSQL 16 through `DATABASE_URL`, with SQLite kept as a quick look | Constraints, row locks and concurrency evidence need PostgreSQL. |
+| Settings | Partly environment-driven | Every value is read through tested functions in `ve_platform/env.py`, and production security applies when debug is off | Behaviour differs between environments only through documented variables. |
+| User model | Django's default | `accounts.User`, a custom model declared before the first migration | Django recommends a custom user model for new projects, and swapping one in later is painful. |
+| Apps | `core` | `core`, `accounts`, `countries`, `records`, `reporting` | Clear boundaries for identity, tenancy, operations and reporting. |
+| Dashboard | Hardcoded counts | HQ overview and country dashboards counted from records, scoped to the viewer | The brief requires live, role-aware figures. |
+| API | None | Django REST Framework under `/api/v1/`, with JWT, throttles and an OpenAPI schema | The brief requires the API. |
+| Admin | Default | Role-aware admin: operator-only provisioning, country-scoped business pages, audited review and suspension actions, and a header link to the dashboard | Every business role uses the admin, so it obeys the same country policy as the API. |
+| Tooling | One test | pytest with a 100% statement and branch coverage gate, Ruff, CI on PostgreSQL and Redis, a measured badge and a setup rehearsal | Every revision is verified the same way. |
+| Serving | `runserver` | Gunicorn and `collectstatic` for shared environments, and `runserver` for development | A production serving path. |
+
+The project name (`ve_platform`), browser login and logout, the health check and the Bootstrap layout are kept.
+
+## 11. Limitations and deferred work
+
+The prototype is not production-ready, as the brief expects. Known limits:
+
+- **Database guarantees need PostgreSQL.** On SQLite, district and program ownership and the country immutability triggers are enforced by the application only. Concurrency evidence comes from PostgreSQL.
+- **No application container.** Compose runs only PostgreSQL and Redis. A shared environment needs Gunicorn behind a TLS proxy that serves `staticfiles/`, as described in [Production settings](#production-settings).
+- **Access tokens live until they expire.** Signing out revokes the refresh token. An access token stays valid for at most ten minutes, while account and membership changes still apply on its next request.
+- **Request limits are approximate and need Redis across processes.** Concurrent requests can overshoot a budget slightly, and the browser sign-in forms rely on edge limits.
+- **Not built, with designs recorded:** machine identities and mutual TLS for country systems, aggregate snapshots from in-country deployments, a dashboard cache, audit immutability in the database, row-level security, a second workflow class and record corrections. See [Designs not built](docs/TECHNICAL_DECISIONS.md#designs-not-built).

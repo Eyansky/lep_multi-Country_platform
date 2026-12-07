@@ -58,6 +58,25 @@ jobs:
         run: |
           DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
             python manage.py check --deploy --fail-level WARNING
+      - name: Serve with Gunicorn using production values
+        env:
+          DJANGO_DEBUG: "False"
+          DJANGO_ALLOWED_HOSTS: localhost
+          STATIC_CHECK: staticfiles/admin/css/base.css
+        run: |
+          export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
+          python manage.py collectstatic --noinput
+          test -f "$STATIC_CHECK"
+          gunicorn ve_platform.wsgi --bind 127.0.0.1:8001 --workers 2 &
+          GUNICORN_PID=$!
+          trap 'kill "$GUNICORN_PID"' EXIT
+          for attempt in $(seq 30); do
+            curl -sf http://localhost:8001/health/ >/dev/null && break
+            sleep 1
+          done
+          test "$(curl -sS http://localhost:8001/health/)" = '{"status": "ok"}'
+          # Everything but the health check redirects to HTTPS, which the proxy terminates.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8001/admin/login/)" = 301
       - name: Detect missing migrations
         run: python manage.py makemigrations --check --dry-run
       - name: Validate the OpenAPI schema

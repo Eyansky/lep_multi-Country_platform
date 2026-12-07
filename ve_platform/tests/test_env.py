@@ -140,6 +140,17 @@ class TestSecretKey:
         environ = {"DJANGO_SECRET_KEY": " configured "}
         assert env.secret_key(environ, debug=False) == "configured"
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            env.DEVELOPMENT_SECRET_KEY,
+            "development-only-replace-before-sharing-this-installation",
+        ],
+    )
+    def test_production_rejects_public_keys(self, key):
+        with pytest.raises(ImproperlyConfigured, match="private key"):
+            env.secret_key({"DJANGO_SECRET_KEY": key}, debug=False)
+
     def test_debug_mode_falls_back_to_the_development_key(self):
         assert env.secret_key({}, debug=True) == env.DEVELOPMENT_SECRET_KEY
 
