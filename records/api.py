@@ -26,7 +26,7 @@ from .serializers import (
     RecordReviewSerializer,
     RecordSerializer,
 )
-from .services import review_record
+from .services import ReviewDecision, review_record
 
 RECORD_FILTERS = {
     "country": "country_id",
@@ -128,7 +128,7 @@ class RecordDetailView(ScopedRecordQueryset, RetrieveAPIView):
 
 
 def review_schema(decision):
-    outcome = "active" if decision == "approve" else "rejected"
+    outcome = "active" if decision == ReviewDecision.APPROVE else "rejected"
     return extend_schema(
         summary=f"{decision.capitalize()} a pending record",
         description=(
@@ -173,11 +173,11 @@ class RecordReviewView(RecordWriteThrottleMixin, ScopedRecordQueryset, GenericAP
         return Response(self.get_serializer(self.get_queryset().get(pk=pk)).data)
 
 
-@extend_schema_view(post=review_schema("approve"))
+@extend_schema_view(post=review_schema(ReviewDecision.APPROVE))
 class RecordApproveView(RecordReviewView):
-    decision = "approve"
+    decision = ReviewDecision.APPROVE
 
 
-@extend_schema_view(post=review_schema("reject"))
+@extend_schema_view(post=review_schema(ReviewDecision.REJECT))
 class RecordRejectView(RecordReviewView):
-    decision = "reject"
+    decision = ReviewDecision.REJECT

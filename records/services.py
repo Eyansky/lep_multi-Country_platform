@@ -2,7 +2,7 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
 from accounts.services import lock_active_user
@@ -148,10 +148,19 @@ def register(
 
 
 REVIEW_NOTE_MAX_LENGTH = 500
+
+
+class ReviewDecision(models.TextChoices):
+    """A reviewer's decision on a pending record. Labels are past tense."""
+
+    APPROVE = "approve", "Approved"
+    REJECT = "reject", "Rejected"
+
+
 # Each review decision: the resulting status and its audit action.
 REVIEW_OUTCOMES = {
-    "approve": (BeneficiaryRecord.Status.ACTIVE, "record.approved"),
-    "reject": (BeneficiaryRecord.Status.REJECTED, "record.rejected"),
+    ReviewDecision.APPROVE: (BeneficiaryRecord.Status.ACTIVE, "record.approved"),
+    ReviewDecision.REJECT: (BeneficiaryRecord.Status.REJECTED, "record.rejected"),
 }
 
 
@@ -177,7 +186,7 @@ def review_record(*, actor, record_id, decision, note=""):
     record's country, and InvalidTransition unless the record is pending.
     The optional note is validated last, after authority and state.
     """
-    status, action = REVIEW_OUTCOMES[decision]
+    status, action = REVIEW_OUTCOMES[ReviewDecision(decision)]
     actor = lock_active_user(actor)
     if type(record_id) is not int:
         raise BeneficiaryRecord.DoesNotExist

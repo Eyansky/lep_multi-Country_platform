@@ -14,10 +14,12 @@ from countries.policy import visible_countries, writable_countries
 
 from .forms import ReferenceDataForm, RegistrationCountryForm, RegistrationForm
 from .models import BeneficiaryRecord, District, Program
-from .services import REVIEW_NOTE_MAX_LENGTH, register, review_record
-
-# Past-tense verb for each review decision, used in admin messages.
-REVIEWED = {"approve": "Approved", "reject": "Rejected"}
+from .services import (
+    REVIEW_NOTE_MAX_LENGTH,
+    ReviewDecision,
+    register,
+    review_record,
+)
 
 
 class ReferenceDataAdmin(OperatorOnlyAdmin, admin.ModelAdmin):
@@ -213,7 +215,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
         def reviewed(count):
             return ngettext(
                 "%(verb)s %(count)d record.", "%(verb)s %(count)d records.", count
-            ) % {"verb": REVIEWED[decision], "count": count}
+            ) % {"verb": decision.label, "count": count}
 
         def skipped(count):
             return ngettext(
@@ -244,13 +246,13 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
         description="Approve selected pending records", permissions=("review",)
     )
     def approve_selected(self, request, queryset):
-        self.review_selected(request, queryset, "approve")
+        self.review_selected(request, queryset, ReviewDecision.APPROVE)
 
     @admin.action(
         description="Reject selected pending records", permissions=("review",)
     )
     def reject_selected(self, request, queryset):
-        self.review_selected(request, queryset, "reject")
+        self.review_selected(request, queryset, ReviewDecision.REJECT)
 
     def get_urls(self):
         info = self.opts.app_label, self.opts.model_name
@@ -261,7 +263,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
                 {"decision": decision},
                 name="{}_{}_{}".format(*info, decision),
             )
-            for decision in REVIEWED
+            for decision in ReviewDecision
         ]
         # Before the catch-all that redirects unknown object URLs.
         return review_urls + super().get_urls()
@@ -294,9 +296,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
             for message in error.messages:
                 self.message_user(request, message, messages.ERROR)
         else:
-            self.message_user(
-                request, f"{REVIEWED[decision]} {record}.", messages.SUCCESS
-            )
+            self.message_user(request, f"{decision.label} {record}.", messages.SUCCESS)
         return HttpResponseRedirect(change_url)
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
@@ -309,7 +309,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
                     args=(record.pk,),
                     current_app=self.admin_site.name,
                 )
-                for decision in REVIEWED
+                for decision in ReviewDecision
             }
             context["review_note_max_length"] = REVIEW_NOTE_MAX_LENGTH
         return super().change_view(request, object_id, form_url, context)

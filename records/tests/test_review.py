@@ -91,6 +91,15 @@ def test_administrator_reviews_a_pending_record_and_audits_once(
 
 
 @pytest.mark.django_db
+def test_unknown_decisions_are_a_programming_error(review):
+    with pytest.raises(ValueError):
+        review_record(
+            actor=review["admin"], record_id=review["record"].pk, decision="hold"
+        )
+    assert_unchanged(review["record"])
+
+
+@pytest.mark.django_db
 def test_note_is_optional_and_limited_to_500_characters(review):
     record, admin = review["record"], review["admin"]
 
