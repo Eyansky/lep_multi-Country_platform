@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import pytest
 from django.contrib.auth.models import Group
 from django.urls import reverse
@@ -5,6 +7,7 @@ from django.urls import reverse
 from accounts.models import CountryMembership, User
 from countries.apps import HQ_GROUP
 from records.models import AuditEvent, BeneficiaryRecord
+from records.services import review_record
 
 Role = CountryMembership.Role
 Status = BeneficiaryRecord.Status
@@ -88,6 +91,26 @@ def test_administrator_reviews_with_a_bearer_token(
     event = AuditEvent.objects.get()
     assert (event.actor, event.action, event.object_id) == (admin, action, pending.pk)
     assert event.metadata["note"] == "Documents checked."
+
+
+def test_a_revocation_after_the_review_commits_does_not_fail_the_response(
+    api_client, pending, admin
+):
+    headers = bearer(api_client, admin)
+
+    def review_then_revoke(**kwargs):
+        record = review_record(**kwargs)
+        admin.memberships.update(is_active=False)
+        return record
+
+    with patch("records.api.review_record", side_effect=review_then_revoke):
+        response = api_client.post(
+            reverse("api_v1:record-approve", args=[pending.pk]), **headers
+        )
+
+    assert response.status_code == 200
+    assert response.data["status"] == Status.ACTIVE
+    assert response.data["reviewed_by"] == {"id": admin.pk, "username": admin.username}
 
 
 def test_an_empty_body_reviews_without_a_note(api_client, pending, admin):

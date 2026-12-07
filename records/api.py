@@ -43,11 +43,15 @@ class ScopedRecordQueryset:
     queryset = BeneficiaryRecord.objects.none()
     serializer_class = RecordSerializer
 
-    def get_queryset(self):
-        records = BeneficiaryRecord.objects.select_related(
+    @staticmethod
+    def serialized_records():
+        """Records with every relation the response needs, in one query."""
+        return BeneficiaryRecord.objects.select_related(
             "country", "district", "program"
         ).annotate(reviewer_username=F("reviewed_by__username"))
-        return scope_country_rows(self.request.user, records)
+
+    def get_queryset(self):
+        return scope_country_rows(self.request.user, self.serialized_records())
 
 
 class RecordWriteThrottleMixin:
@@ -162,15 +166,17 @@ class RecordReviewView(RecordWriteThrottleMixin, ScopedRecordQueryset, GenericAP
                 {"non_field_errors": ["Send a JSON object."]}
             )
         with domain_errors():
-            review_record(
+            record = review_record(
                 actor=request.user,
                 record_id=pk,
                 decision=self.decision,
                 note=request.data.get("note", ""),
             )
-        # Read back through the scoped queryset, so the response matches
-        # GET /records/{id}/ exactly.
-        return Response(self.get_serializer(self.get_queryset().get(pk=pk)).data)
+        # The review itself proved the caller's authority, so the read-back is
+        # not scoped again: a revocation committed in between cannot turn a
+        # completed review into an error. The fields match GET /records/{id}/.
+        record = self.serialized_records().get(pk=record.pk)
+        return Response(self.get_serializer(record).data)
 
 
 @extend_schema_view(post=review_schema(ReviewDecision.APPROVE))
