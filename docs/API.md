@@ -19,7 +19,7 @@ Country officers and country administrators can read and register records in the
 | `POST /api/v1/records/` | `201` with the newly registered record. The record and its audit event commit together. |
 | `GET /api/v1/records/{id}/` | `200` with a single visible record. |
 
-Both lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name.
+Both lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list.
 
 ### Record filters
 

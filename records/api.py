@@ -3,7 +3,11 @@ from rest_framework import status
 from rest_framework.generics import ListCreateAPIView, RetrieveAPIView
 from rest_framework.response import Response
 
-from core.api import RecordWriteRateThrottle
+from core.api import (
+    PAGINATION_QUERY_PARAMS,
+    RecordWriteRateThrottle,
+    reject_unknown_query_params,
+)
 from core.api_schema import APIErrorSerializer
 from countries.policy import scope_country_rows
 
@@ -69,6 +73,9 @@ class RecordListCreateView(ScopedRecordQueryset, ListCreateAPIView):
 
     def filter_queryset(self, queryset):
         serializer = RecordFiltersSerializer(data=self.request.query_params)
+        reject_unknown_query_params(
+            self.request.query_params, (*serializer.fields, *PAGINATION_QUERY_PARAMS)
+        )
         serializer.is_valid(raise_exception=True)
         filters = serializer.validated_data
         lookups = {

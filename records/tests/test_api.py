@@ -359,6 +359,31 @@ def test_record_api_rejects_invalid_filters(api_client, officer, params, field):
     assert set(response.data["error"]["details"]) == {field}
 
 
+def test_record_api_rejects_unknown_query_parameters(api_client, officer):
+    api_client.force_authenticate(user=officer)
+    url = reverse("api_v1:record-list")
+
+    response = api_client.get(url, {"statuss": "pending", "Search": "WES"})
+    assert response.status_code == 400
+    assert response.data["error"]["details"] == {
+        "Search": ["Unknown query parameter."],
+        "statuss": ["Unknown query parameter."],
+    }
+    known = {
+        "country": 1,
+        "status": "active",
+        "district": 1,
+        "program": 1,
+        "registered_after": "2026-01-01",
+        "registered_before": "2026-01-02",
+        "search": "WES",
+        "ordering": "created_at",
+        "page": 1,
+        "page_size": 5,
+    }
+    assert api_client.get(url, known).status_code == 200
+
+
 def test_record_api_caps_pagination_and_does_not_expose_staff_data(
     api_client, officer, record_fields
 ):

@@ -408,3 +408,14 @@ class HeadquartersSetupTests(TestCase):
             apps.get_app_config("countries"), apps=apps, using=connection.alias
         )
         self.assertFalse(Group.objects.filter(name=HQ_GROUP).exists())
+
+
+@pytest.mark.django_db
+def test_country_list_rejects_unknown_query_parameters(api_client):
+    api_client.force_authenticate(User.objects.create_user("viewer"))
+    url = reverse("api_v1:country-list")
+
+    response = api_client.get(url, {"search": "Wes"})
+    assert response.status_code == 400
+    assert response.data["error"]["details"] == {"search": ["Unknown query parameter."]}
+    assert api_client.get(url, {"page": 1, "page_size": 5}).status_code == 200

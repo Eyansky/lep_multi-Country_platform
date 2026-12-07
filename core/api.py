@@ -80,6 +80,21 @@ class BusinessPagination(PageNumberPagination):
     last_page_strings = ()
 
 
+PAGINATION_QUERY_PARAMS = (
+    BusinessPagination.page_query_param,
+    BusinessPagination.page_size_query_param,
+)
+
+
+def reject_unknown_query_params(query_params, allowed):
+    # A mistyped filter must not silently return the unfiltered list.
+    unknown = sorted(set(query_params) - set(allowed))
+    if unknown:
+        raise exceptions.ValidationError(
+            {name: ["Unknown query parameter."] for name in unknown}
+        )
+
+
 class DevelopmentDocsOnly(BasePermission):
     def has_permission(self, request, view):
         if not settings.DEBUG or not settings.API_DOCS_ENABLED:
