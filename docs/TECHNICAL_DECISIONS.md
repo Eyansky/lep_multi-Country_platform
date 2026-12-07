@@ -60,7 +60,7 @@ Shared rate-limit counters do not depend on this design.
 - *Filtering users through a join on all their memberships.* This is simpler to write, but it matches filters across different countries and can return duplicate rows, which changes the count.
 - *Including email.* Contact details would help in a real deployment, but the prototype has no messaging feature, so the field adds disclosure without a use.
 
-**Trade-offs.** Directory filtering uses subqueries on the membership table rather than a single join. This keeps scope and counts exact. It relies on the membership indexes planned for the isolation and performance work.
+**Trade-offs.** Directory filtering uses subqueries on the membership table rather than a single join. This keeps scope and counts exact. The `(country, role)` membership index keeps the role filter to the matching rows (see [Concurrency and isolation](#concurrency-and-isolation)).
 
 ## Country operations
 
@@ -111,6 +111,33 @@ Shared rate-limit counters do not depend on this design.
 - *Logging the full exception.* More convenient to debug, but it would copy beneficiary references and possibly credentials into log storage that has weaker controls than the database.
 - *Advertising a request body limit through Django settings.* Django's limit does not cover DRF's streamed JSON parsing, so the claim would be untrue. The limit belongs at the proxy.
 
-**Trade-offs.** Throttle counters are read and written as separate cache operations, so concurrent requests can overshoot a budget slightly. Authentication and route-level permission run before the budgets, so requests refused at that point are never counted. Those refusals are cheap and reveal nothing, and the edge limits cover floods. Refusals decided inside an operation, such as a review outside the caller's countries, are counted. Two simultaneous refreshes of the same token can both succeed, because simplejwt checks and records the blacklist without a lock. The isolation and concurrency work covers that race.
+**Trade-offs.** Throttle counters are read and written as separate cache operations, so concurrent requests can overshoot a budget slightly. Authentication and route-level permission run before the budgets, so requests refused at that point are never counted. Those refusals are cheap and reveal nothing, and the edge limits cover floods. Refusals decided inside an operation, such as a review outside the caller's countries, are counted. Refresh and sign-out lock the refresh token's row, so two simultaneous uses of one refresh token cannot both succeed (see below).
 
 **Future work.** Per-account sign-in lockout with notification, refresh-token families that revoke every descendant when a spent token is replayed, machine identities for service clients, and structured logs with request IDs.
+
+## Concurrency and isolation
+
+**Context.** Tenant data must stay separate for every kind of caller and every entry point. Two people acting at once must not produce two outcomes. Tests for each feature cover each operation on its own; this section records the evidence that cuts across features and the fixes it led to.
+
+**Decision.**
+
+- Competing writes are tested on PostgreSQL with requests that start together on separate connections (the `race` fixture in `conftest.py`, used in `ve_platform/tests/test_concurrency.py`):
+  - Duplicate registrations give one `201` and one `400` duplicate-reference error.
+  - An approval racing a rejection gives one `200` and one `409`, and the record keeps the winner's decision.
+  - Two suspensions of one officer give one `200` and one `409`.
+  - Each race writes exactly one audit event, and the losing request changes nothing.
+- Refresh and sign-out lock the refresh token's row before checking the blacklist again. Simple JWT checks the blacklist and adds to it in separate queries, so without the lock two requests carrying one refresh token both received a new pair. One test holds the row lock while another request waits, and checks that the waiting request then finds the token spent.
+- Isolation is checked for each kind of caller on the seeded demo: LEP administrator, country administrator, officer, mixed role, an account with no assignment, and an account deactivated after signing in. The checks cover the seven required API operations, review and officer changes, and the business admin changelists, filters, change and history pages, autocomplete and actions.
+- `ve_platform/tests/test_role_changes.py` changes one account's roles through the operator's user form and the officer actions. After each change, the same browser session and the same access token see it on their next request.
+- Registration dates are checked at the country's local midnight with `time-machine`, in one time zone behind UTC and one ahead of it.
+- An index is added only where a query plan shows a gain. The directory's role filter gained `(country, role)`. With 45,000 memberships, listing one country's 602 administrators read 15,004 rows and discarded 14,402 without it, and read only the 602 with it. A `(user, is_active)` index left the plan of the per-request access check unchanged, because a user holds only a few memberships and the user foreign-key index already finds them, so it was not added. A test keeps the role filter on its index.
+- Query counts for the API lists, the reports and the business admin pages are compared at two data sizes and do not grow.
+- The admin's related list filter is applied even when only one country is in scope. Django drops a filter that has a single choice, and the requested value with it, so a filter for another country listed every row in scope instead of none.
+- `scripts/rehearse` replays the README setup in CI on PostgreSQL and Redis, including a second seed and a check that the HTML and API totals agree. The SQLite fallback is only for a quick look; no claim about locking or concurrency relies on it.
+
+**Alternatives considered.**
+
+- *Serializable transactions instead of row locks.* PostgreSQL would detect the same conflicts. But every caller would then need retry logic, and the client would see a serialization failure instead of a `409`.
+- *Race tests that wait with sleeps.* Simpler, but they depend on timing. A barrier makes the requests overlap, and the tests that hold a row lock force one exact order of events.
+
+**Trade-offs.** The race tests need PostgreSQL, so they skip on SQLite. A barrier race shows the outcome when requests overlap but cannot choose which one wins; the tests that hold a row lock control the order for the refresh and review paths. A country administrator's admin pages run about ten more queries than an LEP administrator's, because authority is evaluated again on every request. That number is fixed and does not grow with the data.
