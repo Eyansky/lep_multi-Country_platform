@@ -46,7 +46,11 @@ class CountryMembership(models.Model):
 
 
 class MembershipChange(models.Model):
-    """A record of an operator's successful change to a country assignment."""
+    """History of each successful change to a country assignment.
+
+    Operators provision assignments, and country administrators suspend or
+    reactivate officers in their countries.
+    """
 
     actor = models.ForeignKey(User, related_name="+", on_delete=models.PROTECT)
     membership = models.ForeignKey(
