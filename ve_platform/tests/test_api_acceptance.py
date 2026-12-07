@@ -1,4 +1,5 @@
-"""The seven required API operations, run with real tokens for each business role."""
+"""The required API operations and the country operations, run with real tokens
+for each business role."""
 
 from zoneinfo import ZoneInfo
 
@@ -7,6 +8,7 @@ from django.conf import settings
 from django.urls import reverse
 from django.utils import timezone
 
+from accounts.models import CountryMembership, User
 from records.models import AuditEvent, BeneficiaryRecord, District, Program
 
 pytestmark = pytest.mark.django_db
@@ -35,6 +37,8 @@ ROLES = {
         "country_dashboards": {"ESS": 200, "WES": 200},
         "directory": (200, ALL_MEMBERS),
         "register": ("ESS", 403),
+        "review": 403,
+        "officer_status": (403, 403),
     },
     "essos_admin": {
         "countries": ["ESS"],
@@ -44,6 +48,8 @@ ROLES = {
         "country_dashboards": {"ESS": 200, "WES": 404},
         "directory": (200, ESSOS_MEMBERS),
         "register": ("ESS", 201),
+        "review": 200,
+        "officer_status": (200, 200),
     },
     "essos_officer": {
         "countries": ["ESS"],
@@ -53,6 +59,8 @@ ROLES = {
         "country_dashboards": {"ESS": 200, "WES": 404},
         "directory": (403, None),
         "register": ("WES", 403),
+        "review": 403,
+        "officer_status": (403, 403),
     },
     "mixed_role": {
         "countries": ["ESS", "WES"],
@@ -62,6 +70,8 @@ ROLES = {
         "country_dashboards": {"ESS": 200, "WES": 200},
         "directory": (200, ESSOS_MEMBERS),
         "register": ("WES", 201),
+        "review": 200,
+        "officer_status": (200, 200),
     },
 }
 
@@ -92,6 +102,15 @@ DOC_ROWS = (
         lambda e: " / ".join(str(e["country_dashboards"][c]) for c in ("ESS", "WES")),
     ),
     ("`GET /api/v1/users/`", directory_cell),
+    (
+        "`POST /api/v1/records/{id}/approve/` for a pending Essos record",
+        lambda e: str(e["review"]),
+    ),
+    (
+        "`POST /api/v1/memberships/{id}/suspend/` then `/reactivate/` "
+        "for `regional_officer` in Essos",
+        lambda e: " / ".join(str(status) for status in e["officer_status"]),
+    ),
 )
 
 
@@ -191,6 +210,50 @@ def test_each_role_gets_the_documented_outcome_of_every_required_operation(
             else:
                 assert response.data["error"]["code"] == "permission_denied"
                 assert after == before
+
+    # Each role tries to approve its own pending Essos record.
+    pending = BeneficiaryRecord.objects.filter(
+        country=seeded_demo["ESS"], status=BeneficiaryRecord.Status.PENDING
+    ).order_by("pk")
+    for (username, expected), record in zip(ROLES.items(), pending, strict=False):
+        with check(username, "approve a record"):
+            audits = AuditEvent.objects.count()
+            response = api_client.post(
+                reverse("api_v1:record-approve", args=[record.pk]),
+                format="json",
+                **tokens[username],
+            )
+            assert response.status_code == expected["review"]
+            record.refresh_from_db()
+            if expected["review"] == 200:
+                assert record.status == BeneficiaryRecord.Status.ACTIVE
+                assert response.data["reviewed_by"]["username"] == username
+                assert AuditEvent.objects.count() == audits + 1
+            else:
+                assert record.status == BeneficiaryRecord.Status.PENDING
+                assert AuditEvent.objects.count() == audits
+
+    # Each role tries to suspend, then reactivate, the same Essos officer.
+    regional = CountryMembership.objects.get(
+        user=User.objects.get(username="regional_officer"), country=seeded_demo["ESS"]
+    )
+    for username, expected in ROLES.items():
+        with check(username, "suspend and reactivate an officer"):
+            audits = AuditEvent.objects.count()
+            statuses = []
+            for verb, active_after in (("suspend", False), ("reactivate", True)):
+                response = api_client.post(
+                    reverse(f"api_v1:membership-{verb}", args=[regional.pk]),
+                    **tokens[username],
+                )
+                statuses.append(response.status_code)
+                regional.refresh_from_db()
+                assert regional.is_active is (
+                    active_after if response.status_code == 200 else True
+                )
+            assert tuple(statuses) == expected["officer_status"]
+            changed = expected["officer_status"] == (200, 200)
+            assert AuditEvent.objects.count() == audits + (2 if changed else 0)
 
 
 def test_mixed_role_directory_hides_its_own_role_in_the_other_country(

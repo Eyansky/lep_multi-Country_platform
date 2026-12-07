@@ -90,12 +90,16 @@ Countries share a PostgreSQL schema. Each country assignment links one user to o
 | Role | Django admin access |
 |---|---|
 | LEP administrator | Reads all active, configured countries and their memberships. HQ access takes precedence over local roles. |
-| Country administrator | Reads assigned countries and membership rows in countries they administer. |
+| Country administrator | Reads assigned countries and membership rows in countries they administer. Approves or rejects pending records, and suspends or reactivates officer memberships, in those countries. |
 | Country officer | Reads assigned countries. |
 | Delegated platform operator | Provisions countries and ordinary accounts, changes ordinary account passwords, and edits country assignments. Can add or remove the read-only LEP Administrators group. Grant trusted staff the explicit `accounts.provision_platform` permission. |
 | Superuser | Has full provisioning access, including privileged accounts, the group editor, and direct grants. Use a local superuser for the walkthrough. |
 
 Django uses staff status to admit users to the admin site. The country policy determines which data they can see. A delegated operator can manage an account with no direct permissions, with either the dedicated HQ group or no group assignments. The HQ group is available to delegated operators when it grants only the country read permission. For a country outside your scope, the admin uses its standard object-not-found redirect. An operator can create a country and set its workflow and flags on the same form. The country is saved inactive until its configuration is saved, in the same transaction. Each country assignment change records the operator, the previous role and activity, and the resulting values.
+
+### Suspend and reactivate officers
+
+A country administrator can suspend an officer's assignment in a country they administer, for example when the officer is on leave, and reactivate it later. Open **Admin → Country memberships**, select the officer rows, and choose **Suspend selected officer memberships** or **Reactivate selected officer memberships**. The API offers the same operation (see the [API reference](docs/API.md#suspend-and-reactivate-officers)). Only that one assignment changes. The officer's other countries, account and password stay as they are, and the change applies on their next request. Administrator assignments, the administrator's own assignment, and rows outside their countries are skipped and reported. Each change is audited, appears in the assignment history, and is listed on the membership's admin **History** page. LEP administrators can read the list but cannot suspend anyone.
 
 ### Walk through role changes with one session
 
@@ -133,6 +137,10 @@ The registration service takes the actor from the signed-in request, derives the
 
 PostgreSQL checks that a record's district and program belong to its country and prevents country reassignment for all three. The registration service checks those relationships on PostgreSQL and SQLite and handles writes from Django admin and the API. [Records schema and integrity decisions](docs/records.md)
 
+### Review pending registrations
+
+Administrators of a country that requires approval review its pending records. As `essos_admin`, open **Admin → Beneficiary records** and filter by **Pending**, or follow **Review pending records** on the Essos dashboard. Either select records and choose **Approve selected pending records** or **Reject selected pending records**, or open one record and use **Review this registration**. Bulk rejection first shows a confirmation page that lists the pending records it will reject and takes an optional note. The record page's panel takes the same note, of up to 500 characters. Approval makes a record active. Rejection is final, and rejected records no longer count as registrations. The record page shows the reviewer, the review time and the **Review note**, each review is audited with its note, and the record's **History** lists who approved or rejected it. Records that are not pending, or in a country you only view, are skipped and reported. Officers and LEP administrators never see these actions.
+
 ### Seed the operational demo
 
 Apply migrations, create a local platform operator, and run with `DJANGO_DEBUG` enabled:
@@ -164,7 +172,7 @@ Signing in opens the dashboard for your role. The Django admin header links back
 - **Country administrators and officers** see their assigned countries, their role in each and the same counts. An account without an active assignment sees “No country assigned” and is asked to contact the platform operator.
 - **Each country dashboard** shows the viewer's role, the registration, active, pending and rejected counts, registrations in the last 30 days of the country's calendar, and program and district breakdowns. Staff also get links to the Django admin pages they can open for that country.
 
-After a fresh seed, the overview shows 300 registrations, 290 active beneficiaries and 10 pending reviews: Westeros 120/120/0, Essos 85/75/10 and Ulthos 95/95/0. A new Essos registration starts pending, so the totals become 301/290/11. The dashboards count stored records on each request, and every page states how each number is counted. The [API reference](docs/API.md#dashboards) lists the metric definitions and the matching JSON endpoints.
+After a fresh seed, the overview shows 300 registrations, 290 active beneficiaries and 10 pending reviews: Westeros 120/120/0, Essos 85/75/10 and Ulthos 95/95/0. A new Essos registration starts pending, so the totals become 301/290/11. When `essos_admin` approves it, they become 301/291/10, with Essos at 86/76/10. The dashboards count stored records on each request, and every page states how each number is counted. The [API reference](docs/API.md#dashboards) lists the metric definitions and the matching JSON endpoints.
 
 ## 5. Business context
 
@@ -191,7 +199,7 @@ Suggested initial operational record fields (you may justify changes):
 
 ## 6. Countries and records API
 
-The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, audited beneficiary registration, the HQ and country dashboards, and a scoped user directory for LEP and country administrators. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
+The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, audited beneficiary registration and review, the HQ and country dashboards, a scoped user directory for LEP and country administrators, and officer suspension and reactivation for country administrators. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
 
 Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI schema from `/api/v1/schema/` or generate and validate it from the command line.
 

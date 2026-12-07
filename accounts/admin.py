@@ -6,14 +6,21 @@ from django.core.exceptions import PermissionDenied
 from django.db import router, transaction
 from django.urls import reverse
 from django.utils.html import format_html
+from django.utils.translation import ngettext
 
+from core.admin import apply_to_selected
+from core.exceptions import InvalidTransition
 from countries.admin_access import CountryScopedAdmin
-from countries.policy import can_view_directory, directory_memberships
+from countries.policy import (
+    can_view_directory,
+    directory_memberships,
+    writable_countries,
+)
 
 from .access import is_operator, provisionable_accounts, read_only_hq_groups
 from .admin_access import OperatorOnlyAdmin
 from .models import CountryMembership, User
-from .services import set_membership
+from .services import set_membership, set_officer_membership_active
 
 PRIVILEGE_FIELDS = frozenset({"is_superuser", "user_permissions"})
 
@@ -150,6 +157,7 @@ class MembershipDirectoryAdmin(CountryScopedAdmin, admin.ModelAdmin):
     list_filter = (("country", admin.RelatedOnlyFieldListFilter), "role", "is_active")
     list_select_related = ("user", "country")
     search_fields = ("user__username", "country__name")
+    actions = ("suspend_selected", "reactivate_selected")
 
     @admin.display(description="User")
     def member_username(self, membership):
@@ -173,3 +181,64 @@ class MembershipDirectoryAdmin(CountryScopedAdmin, admin.ModelAdmin):
                 request.user
             )
         return super().has_view_permission(request, obj)
+
+    def has_manage_officers_permission(self, request):
+        """Show officer actions only to an active local administrator."""
+        return (
+            request.user.is_active
+            and request.user.is_staff
+            and writable_countries(request.user, administrator=True).exists()
+        )
+
+    def change_officer_status(self, request, queryset, is_active):
+        verb = "Reactivated" if is_active else "Suspended"
+        state = "active" if is_active else "suspended"
+
+        def changed(count):
+            return ngettext(
+                "%(verb)s %(count)d officer membership.",
+                "%(verb)s %(count)d officer memberships.",
+                count,
+            ) % {"verb": verb, "count": count}
+
+        def skipped(count):
+            return ngettext(
+                "Skipped %(count)d membership: only another person's officer "
+                "membership in a country you administer can change, and it "
+                "must not already be %(state)s.",
+                "Skipped %(count)d memberships: only another person's officer "
+                "membership in a country you administer can change, and it "
+                "must not already be %(state)s.",
+                count,
+            ) % {"count": count, "state": state}
+
+        apply_to_selected(
+            self,
+            request,
+            queryset,
+            lambda membership_id: set_officer_membership_active(
+                actor=request.user, membership_id=membership_id, is_active=is_active
+            ),
+            refusals=(
+                CountryMembership.DoesNotExist,
+                PermissionDenied,
+                InvalidTransition,
+            ),
+            done_message=changed,
+            skipped_message=skipped,
+            change_message=verb,
+        )
+
+    @admin.action(
+        description="Suspend selected officer memberships",
+        permissions=("manage_officers",),
+    )
+    def suspend_selected(self, request, queryset):
+        self.change_officer_status(request, queryset, is_active=False)
+
+    @admin.action(
+        description="Reactivate selected officer memberships",
+        permissions=("manage_officers",),
+    )
+    def reactivate_selected(self, request, queryset):
+        self.change_officer_status(request, queryset, is_active=True)

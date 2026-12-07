@@ -1,10 +1,13 @@
+import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, connections, transaction
 from django.urls import reverse
 from rest_framework.test import APIClient
 
@@ -85,6 +88,40 @@ def bearer(api_client):
         return {"HTTP_AUTHORIZATION": f"Bearer {response.data['access']}"}
 
     return obtain
+
+
+@pytest.fixture
+def run_during_row_lock():
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires PostgreSQL row locks.")
+
+    row_lock = re.compile(r"FOR (NO KEY )?UPDATE")
+
+    def run(row, operation, before_commit):
+        model = type(row)
+        waiting = Event()
+
+        def observe_lock(execute, sql, params, many, context):
+            if row_lock.search(sql) and f'FROM "{model._meta.db_table}"' in sql:
+                waiting.set()
+            return execute(sql, params, many, context)
+
+        def worker():
+            try:
+                with connection.execute_wrapper(observe_lock):
+                    return operation()
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                model.objects.select_for_update().get(pk=row.pk)
+                result = executor.submit(worker)
+                assert waiting.wait(5), f"Expected a lock on {model._meta.label}."
+                before_commit()
+            return result.result(timeout=10)
+
+    return run
 
 
 def pytest_report_header(config):

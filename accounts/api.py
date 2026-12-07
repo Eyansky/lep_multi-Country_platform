@@ -2,8 +2,9 @@ from functools import cached_property
 
 from django.db.models import Prefetch
 from drf_spectacular.utils import extend_schema, extend_schema_view
-from rest_framework.generics import ListAPIView
+from rest_framework.generics import GenericAPIView, ListAPIView
 from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView
@@ -11,13 +12,19 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from core.api import (
     PAGINATION_QUERY_PARAMS,
     TokenObtainRateThrottle,
+    domain_errors,
     validate_query_params,
 )
 from core.api_schema import APIErrorSerializer
 from countries.policy import can_view_directory, directory_memberships
 
-from .models import User
-from .serializers import DirectoryFiltersSerializer, DirectoryUserSerializer
+from .models import CountryMembership, User
+from .serializers import (
+    DirectoryFiltersSerializer,
+    DirectoryMembershipSerializer,
+    DirectoryUserSerializer,
+)
+from .services import set_officer_membership_active
 
 # Filters that must all match the same membership row.
 MEMBERSHIP_FILTERS = {
@@ -120,3 +127,53 @@ class UserDirectoryView(ListAPIView):
         if "search" in filters:
             queryset = queryset.filter(username__istartswith=filters["search"])
         return queryset.order_by("username", "pk")
+
+
+def officer_status_schema(verb, outcome):
+    return extend_schema(
+        summary=f"{verb.capitalize()} an officer membership",
+        description=(
+            f"A country administrator {verb}s another person's officer "
+            f"membership in a country they administer. The membership becomes "
+            f"{outcome}. The person's other memberships and account are "
+            "unchanged. Administrator memberships, the caller's own membership "
+            "and LEP administrators receive 403. A membership outside the "
+            "caller's directory returns 404, and a membership already in that "
+            "state returns 409."
+        ),
+        request=None,
+        responses={
+            200: DirectoryMembershipSerializer,
+            401: APIErrorSerializer,
+            403: APIErrorSerializer,
+            404: APIErrorSerializer,
+            409: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    )
+
+
+class OfficerMembershipStatusView(GenericAPIView):
+    """Suspend or reactivate one officer membership. Subclasses set the state."""
+
+    permission_classes = (IsAuthenticated, CanViewDirectory)
+    queryset = CountryMembership.objects.none()
+    serializer_class = DirectoryMembershipSerializer
+    is_active = None
+
+    def post(self, request, pk):
+        with domain_errors():
+            membership = set_officer_membership_active(
+                actor=request.user, membership_id=pk, is_active=self.is_active
+            )
+        return Response(self.get_serializer(membership).data)
+
+
+@extend_schema_view(post=officer_status_schema("suspend", "suspended"))
+class OfficerSuspendView(OfficerMembershipStatusView):
+    is_active = False
+
+
+@extend_schema_view(post=officer_status_schema("reactivate", "active"))
+class OfficerReactivateView(OfficerMembershipStatusView):
+    is_active = True

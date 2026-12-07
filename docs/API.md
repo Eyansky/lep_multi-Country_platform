@@ -6,7 +6,7 @@ Use `/api/v1/` with JSON requests and responses. Paths end in a slash. IDs are i
 
 `POST /api/v1/auth/token/` accepts a Django username and password. It returns an `access` token valid for 10 minutes and a `refresh` token valid for one day. This release has no refresh endpoint, so the `refresh` token cannot be redeemed yet. When an access token expires, the API returns `401` with `token_not_valid`. Request a new pair from `/api/v1/auth/token/`. The authentication lifecycle release adds `POST /api/v1/auth/token/refresh/` with refresh-token rotation, a token blacklist and logout. These share the 5 requests per minute sign-in budget. Send `Authorization: Bearer <access>` for protected requests. A signed-in Django browser session also works. Send the current `csrftoken` cookie value as `X-CSRFToken` on session-authenticated writes.
 
-Country officers and country administrators can read and register records in their active, configured assignments. LEP administrators can read across active, configured countries, and only they can read the consolidated dashboard. Every account can read the dashboard of each country it can see. LEP administrators and country administrators can read the user directory; country officers cannot. The `lep_admin` role takes precedence over local roles. A signed-in account without a business assignment sees empty lists. Role and country activity are evaluated on each request.
+Country officers and country administrators can read and register records in their active, configured assignments. LEP administrators can read across active, configured countries, and only they can read the consolidated dashboard. Every account can read the dashboard of each country it can see. LEP administrators and country administrators can read the user directory; country officers cannot. Only country administrators can approve or reject pending records and suspend or reactivate officer memberships, and only in the countries they administer. The `lep_admin` role takes precedence over local roles. A signed-in account without a business assignment sees empty lists. Role and country activity are evaluated on each request.
 
 ## Endpoints
 
@@ -18,9 +18,13 @@ Country officers and country administrators can read and register records in the
 | `GET /api/v1/records/` | `200` with paginated records in scope. |
 | `POST /api/v1/records/` | `201` with the newly registered record. The record and its audit event commit together. |
 | `GET /api/v1/records/{id}/` | `200` with a single visible record. |
+| `POST /api/v1/records/{id}/approve/` | `200` with the record, now `active`, and its reviewer. Administrators of the record's country only. |
+| `POST /api/v1/records/{id}/reject/` | `200` with the record, now `rejected`, and its reviewer. Administrators of the record's country only. |
 | `GET /api/v1/dashboard/` | `200` with consolidated totals and one row per active country. LEP administrators only. Other accounts receive `403`. |
 | `GET /api/v1/countries/{id}/dashboard/` | `200` with one visible country's totals, rejected count, registrations in the last 30 days, and program and district breakdowns. |
 | `GET /api/v1/users/` | `200` with a paginated list of people in the caller's directory and their memberships in the caller's countries. LEP and country administrators only. Country officers receive `403`. |
+| `POST /api/v1/memberships/{id}/suspend/` | `200` with the officer membership, now inactive. Administrators of the membership's country only. |
+| `POST /api/v1/memberships/{id}/reactivate/` | `200` with the officer membership, now active. Administrators of the membership's country only. |
 
 The country, record and user lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list. A parameter sent more than once, such as `?status=active&status=pending`, also returns `400` instead of applying only one of the values.
 
@@ -37,8 +41,10 @@ The seeded demo gives these results for the four accounts that cover each kind o
 | `GET /api/v1/dashboard/` | 200 | 403 | 403 | 403 |
 | `GET /api/v1/countries/{id}/dashboard/` for Essos / Westeros | 200 / 200 | 200 / 404 | 200 / 404 | 200 / 200 |
 | `GET /api/v1/users/` | 200: 10 people | 200: 4 people | 403 | 200: 4 people |
+| `POST /api/v1/records/{id}/approve/` for a pending Essos record | 403 | 200 | 403 | 200 |
+| `POST /api/v1/memberships/{id}/suspend/` then `/reactivate/` for `regional_officer` in Essos | 403 / 403 | 200 / 200 | 403 / 403 | 200 / 200 |
 
-A refused registration leaves the record and audit counts unchanged.
+A refused registration, review or membership change leaves the records, memberships and audit events unchanged.
 
 ### Record filters
 
@@ -88,6 +94,8 @@ A successful `201` response looks like this.
   "status": "active",
   "registration_date": "2026-01-01",
   "has_verification_reference": false,
+  "reviewed_by": null,
+  "reviewed_at": null,
   "created_at": "2026-12-07T10:00:00.123456Z"
 }
 ```
@@ -99,6 +107,52 @@ Repeat the POST with a different country's ID and the same officer token. The re
 ```
 
 Use `lep_admin` to obtain a separate access token and GET `/api/v1/records/{id}/` using the ID from the successful registration. The HQ token can read it. The seeded `lep_admin` also holds a Westeros officer assignment, but the HQ role takes precedence and stays read-only, so its registration attempts receive `403`.
+
+## Review pending records
+
+Records that start `pending` wait for an administrator of their country. `POST /api/v1/records/{id}/approve/` makes the record `active`, and `POST /api/v1/records/{id}/reject/` makes it `rejected`. Both decisions are final. The JSON body is optional and accepts one field, `note`: a reason of at most 500 characters, kept with the review's audit event and not returned in record responses. Any other field, such as a mistyped `notes`, returns `400` instead of being ignored. The record, its reviewer and its audit event are saved in one transaction.
+
+The response is the updated record, the same as `GET /api/v1/records/{id}/`. `reviewed_by` holds the reviewer's `id` and `username`, and `reviewed_at` is the review time in UTC. Both are `null` until a record is reviewed.
+
+| Situation | Response |
+|---|---|
+| The record is outside the caller's countries, or the ID is unknown | `404` `not_found` |
+| The caller can see the record but does not administer its country. This includes LEP administrators and officers. | `403` `permission_denied` |
+| The record is already `active` or `rejected` | `409` `conflict` |
+| The body is not a JSON object or has a field other than `note`. This is checked first, because it says nothing about the record. | `400` `validation_error` |
+| `note` is not text or is longer than 500 characters | `400` `validation_error` with `details.note` |
+
+A pending record can still be reviewed after its country stops requiring approval. The audit event records whether approval was required at review time. Reviews count against the record write budget.
+
+With the seeded demo, `essos_admin` rejects a pending Essos record:
+
+```bash
+curl -sS -X POST "$BASE/records/$RECORD/reject/" \
+  -H "Authorization: Bearer $ACCESS" -H 'Content-Type: application/json' \
+  --data '{"note": "Duplicate household registration."}'
+```
+
+```json
+{
+  "id": 196,
+  "beneficiary_reference": "DEMO-ESS-076",
+  "country": {"id": 2, "code": "ESS", "name": "Essos"},
+  "district": {"id": 4, "name": "Central"},
+  "program": {"id": 5, "name": "Livelihoods"},
+  "status": "rejected",
+  "registration_date": "2026-01-19",
+  "has_verification_reference": false,
+  "reviewed_by": {"id": 3, "username": "essos_admin"},
+  "reviewed_at": "2026-12-07T12:05:23.955917Z",
+  "created_at": "2026-12-07T12:04:43.518607Z"
+}
+```
+
+Approving the same record afterwards returns `409`:
+
+```json
+{"error": {"code": "conflict", "message": "This action is not allowed in the target's current state."}}
+```
 
 ## Dashboards
 
@@ -162,6 +216,7 @@ The same officer token receives `403` from `GET /api/v1/dashboard/` and `404` fr
 1. Obtain an access token as `essos_officer` and register an Essos beneficiary with `POST /api/v1/records/`, using a district and an active program from the Essos dashboard. Essos requires approval, so the record is `pending`.
 2. Obtain a separate token as `lep_admin` and read `GET /api/v1/dashboard/`. The totals change from 300/290/10 to 301/290/11 (registrations, active beneficiaries, pending reviews). Essos changes from 85/75/10 to 86/75/11. Westeros stays at 120/120/0 and Ulthos at 95/95/0.
 3. Read the Essos dashboard again. `recent_registrations.count` is one higher.
+4. Approve the record as `essos_admin`, through `POST /api/v1/records/{id}/approve/` or the Django admin. HQ now reads 301/291/10, and Essos 86/76/10. Westeros and Ulthos are unchanged.
 
 ## User directory
 
@@ -213,6 +268,34 @@ curl -sS "$BASE/users/" -H "Authorization: Bearer $ACCESS"
 {"error": {"code": "permission_denied", "message": "You do not have permission to perform this action."}}
 ```
 
+## Suspend and reactivate officers
+
+A country administrator can suspend another person's officer membership in a country they administer, and reactivate it later. Use the membership `id` from `GET /api/v1/users/`. Neither request takes a body.
+
+- `POST /api/v1/memberships/{id}/suspend/` makes the membership inactive. The officer loses that country on their next request, including with an existing token or browser session. Their other memberships, account and any LEP administrator access are unchanged.
+- `POST /api/v1/memberships/{id}/reactivate/` makes it active again.
+
+Each change is saved with an audit event and a membership history entry in one transaction. The response is the membership as the directory shows it.
+
+| Situation | Response |
+|---|---|
+| The caller cannot read the directory (officers and accounts without an assignment) | `403` `permission_denied` |
+| The membership is outside the caller's directory, or the ID is unknown | `404` `not_found` |
+| The membership is an administrator's, or the caller's own, or the caller is an LEP administrator | `403` `permission_denied` |
+| The membership is already in the requested state | `409` `conflict` |
+
+With the seeded demo, `essos_admin` suspends `regional_officer` in Essos:
+
+```bash
+curl -sS -X POST "$BASE/memberships/$MEMBERSHIP/suspend/" -H "Authorization: Bearer $ACCESS"
+```
+
+```json
+{"id": 9, "country": {"id": 2, "code": "ESS", "name": "Essos"}, "role": "country_officer", "is_active": false}
+```
+
+`regional_officer` then receives `404` for the Essos country and still reads Westeros. Reactivating restores Essos. The same token gets `403` when it tries to suspend `mixed_role`, who administers Essos.
+
 ## Errors and request limits
 
 Every error uses the envelope `{"error": {"code", "message", "details"}}`. `details` appears only on validation errors. Each code has one fixed message.
@@ -225,12 +308,13 @@ Every error uses the envelope `{"error": {"code", "message", "details"}}`. `deta
 | `401` | `token_not_valid` | The bearer token is malformed or expired. Obtain a new token. Includes `WWW-Authenticate`. |
 | `401` | `authentication_failed` | Bad sign-in credentials, or a token for an account that can no longer sign in. Inactive and unknown accounts receive the same response. |
 | `403` | `csrf_failed` | A session-authenticated write did not send the `csrftoken` cookie value as `X-CSRFToken`. |
-| `403` | `permission_denied` | The country cannot be written with the caller's role, a caller without the LEP administrator role requested `/api/v1/dashboard/`, or a caller who is neither an LEP administrator nor an active country administrator requested `/api/v1/users/`. Unknown and unavailable target countries receive the same response. |
-| `404` | `not_found` | A requested country, country dashboard or record is missing or outside the caller's scope, or a requested page is unavailable. |
+| `403` | `permission_denied` | The country cannot be written with the caller's role, a caller without the LEP administrator role requested `/api/v1/dashboard/`, a caller who is neither an LEP administrator nor an active country administrator requested `/api/v1/users/`, or a review or membership change was attempted without administering the target's country. Unknown and unavailable target countries receive the same response. |
+| `404` | `not_found` | A requested country, country dashboard, record or membership is missing or outside the caller's scope, or a requested page is unavailable. |
 | `405` | `method_not_allowed` | The route does not support the requested method. |
+| `409` | `conflict` | The target's state does not allow the action: the record was already reviewed, or the membership is already suspended or active. |
 | `415` | `unsupported_media_type` | The request body is not `application/json`. |
 | `429` | `throttled` | The applicable rate limit was reached. Includes `Retry-After` in seconds. |
 
-The local API uses Django's in-process cache for counters. The anonymous budget is 30 requests per minute per peer IP and token obtain has an additional 5 per minute per peer IP. Authenticated requests, including dashboard reads, have a 120 per minute user budget, and record creation has an additional 30 per minute user budget. Authentication and permission failures can occur before a throttle runs. The app uses the immediate peer address for IP counters. A shared cache and trusted proxy configuration are deployment work.
+The local API uses Django's in-process cache for counters. The anonymous budget is 30 requests per minute per peer IP and token obtain has an additional 5 per minute per peer IP. Authenticated requests, including dashboard reads, have a 120 per minute user budget, and record creation and reviews share an additional 30 per minute user budget. Authentication and permission failures can occur before a throttle runs. The app uses the immediate peer address for IP counters. A shared cache and trusted proxy configuration are deployment work.
 
 Swagger UI and the schema endpoint are available in debug mode when `API_DOCS_ENABLED=True`. Swagger assets are served locally and bearer authorization is cleared on reload. CI validates the generated OpenAPI schema.

@@ -3,12 +3,15 @@ from datetime import timedelta
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework import exceptions
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from accounts.models import CountryMembership, User
-from core.api import api_exception_handler
+from core.api import Conflict, api_exception_handler, domain_errors
+from core.exceptions import InvalidTransition
 from countries.models import Country, CountryConfig
 
 
@@ -212,6 +215,51 @@ def test_bearer_errors_separate_missing_and_invalid_tokens_only(api_client):
         }
 
 
+def test_conflict_uses_the_api_envelope():
+    response = api_exception_handler(Conflict(), {})
+
+    assert response.status_code == 409
+    assert response.data == {
+        "error": {
+            "code": "conflict",
+            "message": "This action is not allowed in the target's current state.",
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("domain_error", "api_error", "detail"),
+    [
+        (User.DoesNotExist(), exceptions.NotFound, None),
+        (InvalidTransition(), Conflict, None),
+        (
+            ValidationError({"note": "Too long."}),
+            exceptions.ValidationError,
+            {"note": ["Too long."]},
+        ),
+        (
+            ValidationError("Not allowed."),
+            exceptions.ValidationError,
+            {"non_field_errors": ["Not allowed."]},
+        ),
+    ],
+)
+def test_domain_refusals_become_api_errors(domain_error, api_error, detail):
+    with pytest.raises(api_error) as raised, domain_errors():
+        raise domain_error
+
+    assert raised.value.__cause__ is domain_error
+    if detail is not None:
+        assert raised.value.detail == detail
+
+
+def test_domain_permission_refusals_pass_through_to_drf():
+    with pytest.raises(PermissionDenied), domain_errors():
+        raise PermissionDenied
+
+    assert api_exception_handler(PermissionDenied(), {}).status_code == 403
+
+
 def test_unexpected_errors_are_left_to_django():
     assert api_exception_handler(RuntimeError("internal"), {}) is None
 
@@ -259,8 +307,12 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
         "/api/v1/countries/{id}/": {"get"},
         "/api/v1/countries/{id}/dashboard/": {"get"},
         "/api/v1/dashboard/": {"get"},
+        "/api/v1/memberships/{id}/reactivate/": {"post"},
+        "/api/v1/memberships/{id}/suspend/": {"post"},
         "/api/v1/records/": {"get", "post"},
         "/api/v1/records/{id}/": {"get"},
+        "/api/v1/records/{id}/approve/": {"post"},
+        "/api/v1/records/{id}/reject/": {"post"},
         "/api/v1/users/": {"get"},
     }
     directory = schema["paths"]["/api/v1/users/"]["get"]
@@ -307,6 +359,33 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
     read_fields = components["Record"]["properties"]
     assert read_fields["has_verification_reference"]["type"] == "boolean"
     assert "verification_reference" not in read_fields
+    assert {"reviewed_by", "reviewed_at"} <= set(read_fields)
+
+    for decision in ("approve", "reject"):
+        review = schema["paths"][f"/api/v1/records/{{id}}/{decision}/"]["post"]
+        assert set(review["responses"]) == {
+            "200",
+            "400",
+            "401",
+            "403",
+            "404",
+            "409",
+            "429",
+        }
+    for verb in ("suspend", "reactivate"):
+        status_change = schema["paths"][f"/api/v1/memberships/{{id}}/{verb}/"]["post"]
+        assert "requestBody" not in status_change
+        assert set(status_change["responses"]) == {
+            "200",
+            "401",
+            "403",
+            "404",
+            "409",
+            "429",
+        }
+    note = components["RecordReviewRequest"]["properties"]["note"]
+    assert note["maxLength"] == 500
+    assert "conflict" in components["CodeEnum"]["enum"]
 
 
 @pytest.mark.django_db

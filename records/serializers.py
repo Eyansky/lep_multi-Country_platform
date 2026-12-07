@@ -1,6 +1,7 @@
 from datetime import UTC
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
@@ -8,7 +9,12 @@ from countries.policy import writable_countries
 from countries.serializers import CountryIdentitySerializer
 
 from .models import BeneficiaryRecord
-from .services import DISTRICT_SELECTION_ERROR, PROGRAM_SELECTION_ERROR, register
+from .services import (
+    DISTRICT_SELECTION_ERROR,
+    PROGRAM_SELECTION_ERROR,
+    REVIEW_NOTE_MAX_LENGTH,
+    register,
+)
 
 RECORD_ORDERINGS = (
     "registration_date",
@@ -23,11 +29,20 @@ class NamedReferenceSerializer(serializers.Serializer):
     name = serializers.CharField()
 
 
+class ReviewerSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+
+
 class RecordSerializer(serializers.ModelSerializer):
     country = CountryIdentitySerializer(read_only=True)
     district = NamedReferenceSerializer(read_only=True)
     program = NamedReferenceSerializer(read_only=True)
     has_verification_reference = serializers.BooleanField(read_only=True)
+    reviewed_by = serializers.SerializerMethodField(
+        help_text="The administrator who approved or rejected the record."
+    )
+    reviewed_at = serializers.DateTimeField(default_timezone=UTC, read_only=True)
     created_at = serializers.DateTimeField(default_timezone=UTC, read_only=True)
 
     class Meta:
@@ -41,8 +56,18 @@ class RecordSerializer(serializers.ModelSerializer):
             "status",
             "registration_date",
             "has_verification_reference",
+            "reviewed_by",
+            "reviewed_at",
             "created_at",
         )
+
+    @extend_schema_field(ReviewerSerializer(allow_null=True))
+    def get_reviewed_by(self, record):
+        # The scoped queryset annotates the username, so the reviewer's
+        # account row (with its credentials) is never loaded.
+        if record.reviewed_by_id is None:
+            return None
+        return {"id": record.reviewed_by_id, "username": record.reviewer_username}
 
 
 class RecordTextField(serializers.CharField):
@@ -100,6 +125,18 @@ class RecordCreateSerializer(serializers.Serializer):
             return register(actor=self.context["request"].user, **validated_data)
         except DjangoValidationError as error:
             raise serializers.ValidationError(error.message_dict) from error
+
+
+class RecordReviewSerializer(serializers.Serializer):
+    """Documents the review request body. The review operation validates it."""
+
+    note = serializers.CharField(
+        max_length=REVIEW_NOTE_MAX_LENGTH,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        help_text="Optional reason, kept with the audit event.",
+    )
 
 
 class RecordFiltersSerializer(serializers.Serializer):

@@ -231,7 +231,7 @@ def test_a_country_without_records_shows_zeros(client, countries, make_user):
             False,
             [
                 "View records",
-                "Pending records",
+                "Review pending records",
                 "Register a beneficiary",
                 "Country memberships",
             ],
@@ -265,7 +265,7 @@ def test_admin_links_match_what_the_user_may_open(
         url = url.replace("&amp;", "&")
         opened = client.get(url)
         assert opened.status_code == 200, (label, url)
-        if label == "Pending records":
+        if label in ("Pending records", "Review pending records"):
             assert {r.status for r in opened.context["cl"].result_list} == {"pending"}
         if label == "Register a beneficiary":
             assert opened.context["country"] == westeros

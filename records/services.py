@@ -2,11 +2,13 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
-from accounts.models import User
-from countries.policy import writable_countries
+from accounts.services import lock_active_user
+from core.exceptions import InvalidTransition
+from countries.models import Country, CountryConfig
+from countries.policy import visible_countries, writable_countries
 
 from .models import (
     REFERENCE_CONSTRAINT,
@@ -23,11 +25,7 @@ PROGRAM_SELECTION_ERROR = "Choose an active program in this country."
 def _lock_registration_scope(actor, country_id):
     if not actor.is_authenticated or type(country_id) is not int:
         raise PermissionDenied
-
-    # Membership provisioning locks this same user row before making changes.
-    actor = User.objects.select_for_update().filter(pk=actor.pk, is_active=True).first()
-    if actor is None:
-        raise PermissionDenied
+    actor = lock_active_user(actor)
 
     allowed = writable_countries(actor).filter(pk=country_id)
     country = allowed.select_for_update().first()
@@ -145,5 +143,98 @@ def register(
         object_type="beneficiary_record",
         object_id=record.pk,
         metadata={"status": record.status},
+    )
+    return record
+
+
+REVIEW_NOTE_MAX_LENGTH = 500
+
+
+class ReviewDecision(models.TextChoices):
+    """A reviewer's decision on a pending record. Labels are past tense."""
+
+    APPROVE = "approve", "Approved"
+    REJECT = "reject", "Rejected"
+
+
+# Each review decision: the resulting status and its audit action.
+REVIEW_OUTCOMES = {
+    ReviewDecision.APPROVE: (BeneficiaryRecord.Status.ACTIVE, "record.approved"),
+    ReviewDecision.REJECT: (BeneficiaryRecord.Status.REJECTED, "record.rejected"),
+}
+
+
+def _review_note(note):
+    if note is None:
+        return ""
+    if not isinstance(note, str):
+        raise ValidationError({"note": "Enter the note as text."})
+    note = note.strip()
+    if len(note) > REVIEW_NOTE_MAX_LENGTH:
+        raise ValidationError(
+            {"note": f"Enter at most {REVIEW_NOTE_MAX_LENGTH} characters."}
+        )
+    return note
+
+
+@transaction.atomic
+def review_record(*, actor, record_id, decision, note=""):
+    """Approve or reject a pending record and audit the same transaction.
+
+    Raises BeneficiaryRecord.DoesNotExist for a record outside the actor's
+    visible countries, PermissionDenied unless the actor administers the
+    record's country, and InvalidTransition unless the record is pending.
+    The optional note is validated last, after authority and state.
+    """
+    status, action = REVIEW_OUTCOMES[ReviewDecision(decision)]
+    actor = lock_active_user(actor)
+    if type(record_id) is not int:
+        raise BeneficiaryRecord.DoesNotExist
+    visible = BeneficiaryRecord.objects.filter(
+        pk=record_id, country__in=visible_countries(actor)
+    )
+    # A record's country never changes, so it can be read before locking.
+    country_id = visible.values_list("country_id", flat=True).first()
+    if country_id is None:
+        raise BeneficiaryRecord.DoesNotExist
+
+    # Wait for any country or configuration edit in progress, as registration
+    # does. NO KEY UPDATE still lets registrations check their country keys.
+    Country.objects.select_for_update(no_key=True).filter(pk=country_id).first()
+    # Lock the record row alone. A join to the nullable reviewer cannot be
+    # locked, and the review must not wait on unrelated rows. Scope is checked
+    # again, now that any country change has committed.
+    record = visible.select_for_update(of=("self",)).first()
+    if record is None:
+        raise BeneficiaryRecord.DoesNotExist
+    if (
+        not writable_countries(actor, administrator=True)
+        .filter(pk=record.country_id)
+        .exists()
+    ):
+        raise PermissionDenied
+    if record.status != BeneficiaryRecord.Status.PENDING:
+        raise InvalidTransition
+    note = _review_note(note)
+
+    # The approval rule decided the initial status at registration. A pending
+    # record finishes review even if the country no longer requires approval.
+    config = CountryConfig.objects.get(country_id=record.country_id)
+    record.status = status
+    record.reviewed_by = actor
+    record.reviewed_at = timezone.now()
+    record.save(update_fields=("status", "reviewed_by", "reviewed_at", "updated_at"))
+    AuditEvent.objects.create(
+        actor=actor,
+        country_id=record.country_id,
+        action=action,
+        object_type="beneficiary_record",
+        object_id=record.pk,
+        metadata={
+            "from": BeneficiaryRecord.Status.PENDING,
+            "to": status,
+            "note": note,
+            "requires_approval": config.requires_approval,
+        },
     )
     return record

@@ -62,9 +62,15 @@ def admin_links(user, country):
     records = reverse("admin:records_beneficiaryrecord_changelist")
     in_country = urlencode({"country__id__exact": country.pk})
     pending = urlencode({"status__exact": BeneficiaryRecord.Status.PENDING})
+    administers = (
+        writable_countries(user, administrator=True).filter(pk=country.pk).exists()
+    )
     links = [
         ("View records", f"{records}?{in_country}"),
-        ("Pending records", f"{records}?{in_country}&{pending}"),
+        (
+            "Review pending records" if administers else "Pending records",
+            f"{records}?{in_country}&{pending}",
+        ),
     ]
     if writable_countries(user).filter(pk=country.pk).exists():
         register = reverse("admin:records_beneficiaryrecord_add")
@@ -74,10 +80,7 @@ def admin_links(user, country):
                 f"{register}?{urlencode({'country': country.pk})}",
             )
         )
-    if (
-        is_hq(user)
-        or writable_countries(user, administrator=True).filter(pk=country.pk).exists()
-    ):
+    if is_hq(user) or administers:
         memberships = reverse("admin:accounts_countrymembership_changelist")
         links.append(("Country memberships", f"{memberships}?{in_country}"))
     return links
