@@ -11,6 +11,8 @@ from pathlib import Path
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
+DEVELOPMENT_SECRET_KEY = "development-only-key-change-before-deployment"
+ONE_YEAR = 365 * 24 * 60 * 60
 TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 
@@ -52,6 +54,35 @@ def get_bool(environ: Mapping[str, str], name: str, default: bool) -> bool:
     raise ImproperlyConfigured(f"{name} must be a boolean, got {environ[name]!r}")
 
 
+def get_int(
+    environ: Mapping[str, str], name: str, default: int, *, minimum: int
+) -> int:
+    """Parse a whole number of at least ``minimum``, failing closed otherwise."""
+    if name not in environ:
+        return default
+    raw = environ[name].strip()
+    if not (raw.isascii() and raw.isdigit()) or int(raw) < minimum:
+        raise ImproperlyConfigured(
+            f"{name} must be a whole number of at least {minimum}, "
+            f"got {environ[name]!r}"
+        )
+    return int(raw)
+
+
+def get_positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
+    return get_int(environ, name, default, minimum=1)
+
+
+def proxy_ssl_header(trusted_proxy_count: int) -> tuple[str, str] | None:
+    """Believe X-Forwarded-Proto only behind a proxy that sets it.
+
+    A client could otherwise claim HTTPS over a plain connection.
+    """
+    if trusted_proxy_count:
+        return ("HTTP_X_FORWARDED_PROTO", "https")
+    return None
+
+
 def get_list(environ: Mapping[str, str], name: str, default: str) -> list[str]:
     """Parse a comma-separated list, dropping blank entries."""
     raw = environ.get(name, default)
@@ -67,3 +98,59 @@ def database_config(environ: Mapping[str, str], base_dir: Path) -> dict:
     default_url = f"sqlite:///{base_dir / 'db.sqlite3'}"
     url = environ.get("DATABASE_URL", "").strip() or default_url
     return dj_database_url.parse(url, conn_max_age=60, conn_health_checks=True)
+
+
+def cache_config(environ: Mapping[str, str]) -> dict:
+    """Build the cache that holds request-limit counters.
+
+    With ``REDIS_URL`` every application process counts in one shared Redis.
+    Without it each process keeps its own in-memory counters, which suits a
+    single development server only.
+    """
+    url = environ.get("REDIS_URL", "").strip()
+    if not url:
+        return {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "lep",
+        }
+    return {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": url,
+        "KEY_PREFIX": "lep",
+        # Fail fast instead of holding requests when Redis is unreachable.
+        "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
+    }
+
+
+def secret_key(environ: Mapping[str, str], debug: bool) -> str:
+    """Return DJANGO_SECRET_KEY; only debug mode may fall back to a known key."""
+    key = environ.get("DJANGO_SECRET_KEY", "").strip()
+    if key:
+        return key
+    if debug:
+        return DEVELOPMENT_SECRET_KEY
+    raise ImproperlyConfigured("Set DJANGO_SECRET_KEY when DJANGO_DEBUG is off.")
+
+
+def security_settings(environ: Mapping[str, str], debug: bool) -> dict:
+    """HTTPS and cookie settings: on by default whenever debug mode is off.
+
+    Redirects and HSTS can be tuned for a staged rollout; secure cookies
+    cannot be turned off outside debug mode.
+    """
+    production = not debug
+    hsts_seconds = get_int(
+        environ,
+        "DJANGO_SECURE_HSTS_SECONDS",
+        ONE_YEAR if production else 0,
+        minimum=0,
+    )
+    return {
+        "SECURE_SSL_REDIRECT": get_bool(
+            environ, "DJANGO_SECURE_SSL_REDIRECT", default=production
+        ),
+        "SECURE_HSTS_SECONDS": hsts_seconds,
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS": hsts_seconds > 0,
+        "SESSION_COOKIE_SECURE": production,
+        "CSRF_COOKIE_SECURE": production,
+    }

@@ -28,7 +28,7 @@ source .venv/bin/activate
 
 pip install -r requirements-dev.txt
 cp .env.example .env              # edit values if needed
-docker compose up -d --wait db    # PostgreSQL 16 on 127.0.0.1:55432
+docker compose up -d --wait db redis  # PostgreSQL 16 on :55432, Redis 7 on :56379
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver
@@ -38,14 +38,14 @@ Open http://127.0.0.1:8000/
 
 Sign in to see the dashboard for your role. The Django admin is at http://127.0.0.1:8000/admin/. Use the superuser account you created to provision countries and users.
 
-For a quick look without Docker, remove or comment out `DATABASE_URL` in `.env`. Django then uses `db.sqlite3`.
+For a quick look without Docker, remove or comment out `DATABASE_URL` and `REDIS_URL` in `.env`. Django then uses `db.sqlite3` and keeps request-limit counters in process memory.
 
 ### Environment variables
 
 Settings read their values from the process environment through small functions in `ve_platform/env.py`.
 
 - **Host process:** at start-up Django loads `.env` from the project root. A variable that is already set in the environment (your shell, CI or a container) takes precedence over the file.
-- **Containers:** Docker Compose reads the same `.env` file and passes `POSTGRES_PASSWORD` to the PostgreSQL container.
+- **Containers:** Docker Compose reads the same `.env` file and passes `POSTGRES_PASSWORD` to the PostgreSQL container. The Redis container needs no settings and persists nothing.
 - **CI:** the workflow sets the values directly. It doesn't use a `.env` file.
 
 `.env` is git-ignored. Never commit real secrets.
@@ -53,14 +53,38 @@ Settings read their values from the process environment through small functions 
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | local SQLite file | Database URL, e.g. `postgresql://lep:lep_local@127.0.0.1:55432/lep`. URL-encode special characters in the password. |
-| `DJANGO_SECRET_KEY` | development-only key | Signing key. Set a unique, secret value for any shared environment. |
+| `DJANGO_SECRET_KEY` | development-only key in debug mode | Signing key for sessions and API tokens. Required when `DJANGO_DEBUG=False`: start-up stops without it. Set a unique, secret value for any shared environment. |
 | `DJANGO_DEBUG` | `True` | `true/false`, `1/0`, `yes/no` or `on/off`. Any other value stops start-up with an error. |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated host names. Blank entries are ignored. |
 | `API_DOCS_ENABLED` | `True` | Enables Swagger UI and the OpenAPI endpoint when `DJANGO_DEBUG=True`. Both routes return `404` with debug off. |
+| `CSRF_TRUSTED_ORIGINS` | none | Comma-separated origins, such as `https://lep.example.org`, allowed to send browser form and session API writes. Needed when the site is served over HTTPS behind a proxy. |
+| `REDIS_URL` | unset (process memory) | Redis for request-limit counters, e.g. `redis://127.0.0.1:56379/0`. Set it whenever more than one process serves the app, so they share one budget. |
+| `TRUSTED_PROXY_COUNT` | `0` | Number of controlled proxies in front of Django that append `X-Forwarded-For` and set `X-Forwarded-Proto`. At `0` both headers are ignored. |
+| `JWT_ACCESS_MINUTES` | `10` | Access token lifetime in minutes, a whole number of at least 1. |
+| `JWT_REFRESH_DAYS` | `1` | Refresh token lifetime in days, a whole number of at least 1. |
+| `DJANGO_SECURE_SSL_REDIRECT` | `True` when debug is off | Redirects HTTP to HTTPS, except `/health/`. Turn off only where TLS is not yet in front of the app. |
+| `DJANGO_SECURE_HSTS_SECONDS` | `31536000` when debug is off, else `0` | HSTS lifetime, including subdomains. Start lower during a first rollout; `0` disables it. |
 | `DEMO_PASSWORD` | generated for new demo users | Optional shared password for accounts created by the local demo commands. Existing passwords are preserved. |
 | `POSTGRES_PASSWORD` | none (required by Compose) | Password for the Compose PostgreSQL container. It must match the password in `DATABASE_URL`. |
 
 Further variables are documented here when the features that use them are implemented.
+
+### Production settings
+
+Set `DJANGO_DEBUG=False` for any shared environment. Django then requires `DJANGO_SECRET_KEY`, redirects HTTP to HTTPS, sends HSTS, and marks session and CSRF cookies secure and, for sessions, HTTP-only. These cookie flags cannot be turned off outside debug mode. Set `DJANGO_ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` to the public host. Check a configuration with:
+
+```bash
+DJANGO_DEBUG=False DJANGO_SECRET_KEY='<50+ random characters>' DJANGO_ALLOWED_HOSTS=lep.example.org \
+  python manage.py check --deploy --fail-level WARNING
+```
+
+- **Proxy.** Terminate TLS at a proxy you control and set `TRUSTED_PROXY_COUNT` to the number of proxies in front of Django. The proxy must overwrite, not pass on, a client's own `X-Forwarded-Proto`. Rate limits then key on the real client address.
+- **Request limits.** Set `REDIS_URL` so every process shares one set of counters. Add coarse per-IP limits at the load balancer or CDN; they also cover the browser login forms, which the API budgets do not.
+- **Request size.** The application advertises no body-size limit. Django's upload limit does not cover the API's streamed JSON parsing, so set the limit at the proxy (for example `client_max_body_size` in nginx).
+- **API documentation.** Swagger UI and the schema return `404` whenever debug is off. They are served only in local development with `API_DOCS_ENABLED=True`, and Swagger forgets the bearer token on reload.
+- **Health check.** `/health/` stays reachable over plain HTTP for load balancer probes. It returns `{"status": "ok"}` and no data.
+- **Logs.** Unexpected API errors are logged to the process output with the exception type, route pattern, view and user ID. Credentials, request bodies, query strings and exception messages are left out.
+- **HSTS preload.** HSTS preloading is not enabled, and the related deployment warning is silenced. Opting in commits the domain to browser preload lists.
 
 ### Tests and coverage
 
@@ -79,7 +103,7 @@ Coverage discovers files from disk (`source = ["."]`), so a module that no test 
 
 Migrations are measured. Generated migrations run in full when the test database is built, and any handwritten migration logic must be tested.
 
-CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection, OpenAPI schema validation and `scripts/test`.
+CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, the deployment check with production values, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection, OpenAPI schema validation and `scripts/test`. A Redis 7 service lets the shared rate-limit test run; locally that test runs only when `TEST_REDIS_URL` is set, for example `TEST_REDIS_URL=redis://127.0.0.1:56379/15 scripts/test`. The rest of the suite uses an isolated in-memory cache.
 
 Coverage baseline: the unmodified starter (`bf66fa2`) measured 82% statement and branch coverage, excluding tests. The dashboard view, `asgi.py` and `wsgi.py` were never executed.
 
@@ -199,7 +223,7 @@ Suggested initial operational record fields (you may justify changes):
 
 ## 6. Countries and records API
 
-The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, audited beneficiary registration and review, the HQ and country dashboards, a scoped user directory for LEP and country administrators, and officer suspension and reactivation for country administrators. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
+The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, audited beneficiary registration and review, the HQ and country dashboards, a scoped user directory for LEP and country administrators, and officer suspension and reactivation for country administrators. Sign in with a bearer token from `/api/v1/auth/token/`, renew it at `/api/v1/auth/token/refresh/` and sign out at `/api/v1/auth/token/blacklist/`, or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
 
 Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI schema from `/api/v1/schema/` or generate and validate it from the command line.
 
@@ -207,7 +231,7 @@ Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI 
 python manage.py spectacular --validate --fail-on-warn --file /tmp/lep-openapi.yaml
 ```
 
-The API throttle uses Django's in-process cache. A shared cache is needed for consistent rate limits across multiple processes.
+Requests are rate limited per client IP and per account, with stricter budgets for sign-in, record writes and dashboards. Counters live in Redis when `REDIS_URL` is set, so every process enforces the same budgets. See [Request limits](docs/API.md#request-limits).
 
 ## 7. Required documentation
 

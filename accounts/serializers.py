@@ -1,4 +1,8 @@
 from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.serializers import (
+    TokenRefreshSerializer as BaseTokenRefreshSerializer,
+)
 
 from countries.serializers import CountryIdentitySerializer
 
@@ -54,3 +58,15 @@ class DirectoryFiltersSerializer(serializers.Serializer):
         required=False,
         help_text="Case-insensitive username prefix.",
     )
+
+
+class TokenRefreshSerializer(BaseTokenRefreshSerializer):
+    """Refuse a deleted account's token exactly like an inactive account's."""
+
+    def validate(self, attrs):
+        try:
+            return super().validate(attrs)
+        except User.DoesNotExist as error:
+            raise AuthenticationFailed(
+                self.error_messages["no_active_account"], "no_active_account"
+            ) from error

@@ -1,9 +1,12 @@
+import json
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework import exceptions
@@ -12,6 +15,7 @@ from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from accounts.models import CountryMembership, User
 from core.api import Conflict, api_exception_handler, domain_errors
 from core.exceptions import InvalidTransition
+from core.views import server_error
 from countries.models import Country, CountryConfig
 
 
@@ -260,8 +264,69 @@ def test_domain_permission_refusals_pass_through_to_drf():
     assert api_exception_handler(PermissionDenied(), {}).status_code == 403
 
 
-def test_unexpected_errors_are_left_to_django():
-    assert api_exception_handler(RuntimeError("internal"), {}) is None
+SERVER_ERROR = {
+    "error": {
+        "code": "server_error",
+        "message": "The server could not complete the request.",
+    }
+}
+
+
+def test_unexpected_errors_get_a_generic_envelope_without_a_request(caplog):
+    response = api_exception_handler(RuntimeError("internal detail"), {})
+
+    assert response.status_code == 500
+    assert response.data == SERVER_ERROR
+    assert "Unexpected RuntimeError on - - (view -, user None)" in caplog.text
+    assert "internal detail" not in caplog.text
+
+
+@pytest.mark.django_db
+def test_unexpected_api_errors_log_where_without_request_data(api_client, caplog):
+    user = User.objects.create_user("officer")
+    token = str(AccessToken.for_user(user))
+    api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    failure = IntegrityError(
+        "Key (country_id, beneficiary_reference)=(1, ESS-SECRET-1) already exists."
+    )
+
+    with patch("countries.api.countries_with_roles", side_effect=failure):
+        response = api_client.get(
+            reverse("api_v1:country-list"), {"search": "ESS-SECRET-2"}
+        )
+
+    assert response.status_code == 500
+    assert response.data == SERVER_ERROR
+    assert "no-store" in response["Cache-Control"]
+    [record] = [r for r in caplog.records if r.name == "core.api"]
+    message = record.getMessage()
+    assert message.startswith(
+        f"Unexpected IntegrityError on GET api/v1/countries/ "
+        f"(view CountryListView, user {user.pk})"
+    )
+    assert "countries/api.py" in message
+    assert record.exc_info is None
+    for secret in ("ESS-SECRET", token, "Bearer"):
+        assert secret not in caplog.text
+
+
+def test_unknown_api_paths_answer_in_the_api_format(client):
+    response = client.get("/api/v1/unknown/")
+
+    assert response.status_code == 404
+    assert response.json() == {"error": {"code": "not_found", "message": "Not found."}}
+    page = client.get("/unknown/")
+    assert page.status_code == 404
+    assert page["Content-Type"].startswith("text/html")
+
+
+def test_failures_outside_api_views_answer_api_paths_neutrally(rf):
+    api = server_error(rf.get("/api/v1/records/"))
+    page = server_error(rf.get("/"))
+
+    assert api.status_code == page.status_code == 500
+    assert json.loads(api.content) == SERVER_ERROR
+    assert page["Content-Type"].startswith("text/html")
 
 
 def test_swagger_uses_local_assets_and_the_versioned_schema(api_client, settings):
@@ -303,6 +368,8 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
     schema = response.json()
     assert {path: set(methods) for path, methods in schema["paths"].items()} == {
         "/api/v1/auth/token/": {"post"},
+        "/api/v1/auth/token/blacklist/": {"post"},
+        "/api/v1/auth/token/refresh/": {"post"},
         "/api/v1/countries/": {"get"},
         "/api/v1/countries/{id}/": {"get"},
         "/api/v1/countries/{id}/dashboard/": {"get"},
@@ -414,3 +481,14 @@ def test_non_api_pages_keep_their_own_cache_policy(client):
 
     assert response.status_code == 200
     assert not response.has_header("Cache-Control")
+
+
+def test_https_redirect_exempts_only_the_health_check(client, settings):
+    settings.SECURE_SSL_REDIRECT = True
+
+    assert client.get(reverse("health")).status_code == 200
+    for path in (reverse("dashboard"), reverse("api_v1:country-list")):
+        response = client.get(path)
+        assert response.status_code == 301
+        assert response["Location"] == f"https://testserver{path}"
+    assert client.get(reverse("dashboard"), secure=True).status_code == 302

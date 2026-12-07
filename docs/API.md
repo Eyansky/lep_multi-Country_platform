@@ -4,7 +4,33 @@ Use `/api/v1/` with JSON requests and responses. Paths end in a slash. IDs are i
 
 ## Authentication and roles
 
-`POST /api/v1/auth/token/` accepts a Django username and password. It returns an `access` token valid for 10 minutes and a `refresh` token valid for one day. This release has no refresh endpoint, so the `refresh` token cannot be redeemed yet. When an access token expires, the API returns `401` with `token_not_valid`. Request a new pair from `/api/v1/auth/token/`. The authentication lifecycle release adds `POST /api/v1/auth/token/refresh/` with refresh-token rotation, a token blacklist and logout. These share the 5 requests per minute sign-in budget. Send `Authorization: Bearer <access>` for protected requests. A signed-in Django browser session also works. Send the current `csrftoken` cookie value as `X-CSRFToken` on session-authenticated writes.
+`POST /api/v1/auth/token/` accepts a Django username and password. It returns an `access` token valid for 10 minutes and a `refresh` token valid for one day (`JWT_ACCESS_MINUTES` and `JWT_REFRESH_DAYS` change these). Send `Authorization: Bearer <access>` for protected requests. When the access token expires, the API returns `401` with `token_not_valid`. Send the refresh token to `POST /api/v1/auth/token/refresh/` for a new pair. Each refresh token works once: the refresh returns a new `refresh` token and blacklists the one sent, so a replayed or copied refresh token gets `401`. To sign out, send the refresh token to `POST /api/v1/auth/token/blacklist/`. Token obtain, refresh and sign-out share one budget of 5 requests per minute per client IP.
+
+Signing out stops the refresh token, not access tokens already issued. Those keep working until they expire, at most 10 minutes later. Access is still checked on every request: deactivating an account refuses its existing access tokens and its refresh tokens at once, and suspending a membership removes that country from the next request of every token the person holds.
+
+```bash
+BASE=http://127.0.0.1:8000/api/v1
+curl -sS "$BASE/auth/token/" -H 'Content-Type: application/json' \
+  --data '{"username":"westeros_officer","password":"<demo password>"}'
+# {"refresh":"<refresh 1>","access":"<access 1>"}
+curl -sS "$BASE/auth/token/refresh/" -H 'Content-Type: application/json' \
+  --data '{"refresh":"<refresh 1>"}'
+# {"access":"<access 2>","refresh":"<refresh 2>"}
+curl -sS "$BASE/auth/token/refresh/" -H 'Content-Type: application/json' \
+  --data '{"refresh":"<refresh 1>"}'
+# 401 {"error":{"code":"token_not_valid","message":"The token is invalid or expired."}}
+curl -sS "$BASE/auth/token/blacklist/" -H 'Content-Type: application/json' \
+  --data '{"refresh":"<refresh 2>"}'
+# {}
+```
+
+A sixth request to any token route within the same minute receives `429` with a `Retry-After` header.
+
+```json
+{"error": {"code": "throttled", "message": "Request limit reached. Try again after the indicated wait."}}
+```
+
+A signed-in Django browser session also works. Send the current `csrftoken` cookie value as `X-CSRFToken` on session-authenticated writes.
 
 Country officers and country administrators can read and register records in their active, configured assignments. LEP administrators can read across active, configured countries, and only they can read the consolidated dashboard. Every account can read the dashboard of each country it can see. LEP administrators and country administrators can read the user directory; country officers cannot. Only country administrators can approve or reject pending records and suspend or reactivate officer memberships, and only in the countries they administer. The `lep_admin` role takes precedence over local roles. A signed-in account without a business assignment sees empty lists. Role and country activity are evaluated on each request.
 
@@ -13,6 +39,8 @@ Country officers and country administrators can read and register records in the
 | Method and path | Response |
 |---|---|
 | `POST /api/v1/auth/token/` | `200` with `access` and `refresh`. Inactive accounts and bad credentials receive the same `401`. |
+| `POST /api/v1/auth/token/refresh/` | `200` with a new `access` and `refresh`. The refresh token sent is blacklisted. A spent, revoked or expired refresh token receives `401` `token_not_valid`; an inactive or removed account receives `401` `authentication_failed`. |
+| `POST /api/v1/auth/token/blacklist/` | `200` with `{}`. The refresh token can no longer be used. A spent or invalid token receives `401`. |
 | `GET /api/v1/countries/` | `200` with a paginated list of `id`, `code`, `name` and `my_role`. Role values are `lep_admin`, `country_admin` and `country_officer`. |
 | `GET /api/v1/countries/{id}/` | `200` with the list fields plus `is_active`, `timezone`, `currency`, and `config` containing `workflow`, `requires_approval` and `requires_verification_reference`. |
 | `GET /api/v1/records/` | `200` with paginated records in scope. |
@@ -305,16 +333,35 @@ Every error uses the envelope `{"error": {"code", "message", "details"}}`. `deta
 | `400` | `validation_error` | Invalid input. `details` maps field names to message lists. Duplicate beneficiary references return a field error. |
 | `400` | `bad_request` | The body is not valid JSON. |
 | `401` | `not_authenticated` | No credentials were sent. Includes `WWW-Authenticate`. |
-| `401` | `token_not_valid` | The bearer token is malformed or expired. Obtain a new token. Includes `WWW-Authenticate`. |
-| `401` | `authentication_failed` | Bad sign-in credentials, or a token for an account that can no longer sign in. Inactive and unknown accounts receive the same response. |
+| `401` | `token_not_valid` | The bearer or refresh token is malformed or expired, or the refresh token was already used or revoked. Includes `WWW-Authenticate`. |
+| `401` | `authentication_failed` | Bad sign-in credentials, or an access or refresh token for an account that can no longer sign in. Inactive, removed and unknown accounts receive the same response. |
 | `403` | `csrf_failed` | A session-authenticated write did not send the `csrftoken` cookie value as `X-CSRFToken`. |
 | `403` | `permission_denied` | The country cannot be written with the caller's role, a caller without the LEP administrator role requested `/api/v1/dashboard/`, a caller who is neither an LEP administrator nor an active country administrator requested `/api/v1/users/`, or a review or membership change was attempted without administering the target's country. Unknown and unavailable target countries receive the same response. |
-| `404` | `not_found` | A requested country, country dashboard, record or membership is missing or outside the caller's scope, or a requested page is unavailable. |
+| `404` | `not_found` | A requested country, country dashboard, record or membership is missing or outside the caller's scope, a requested page is unavailable, or, with debug off, no API route matches the path. |
 | `405` | `method_not_allowed` | The route does not support the requested method. |
 | `409` | `conflict` | The target's state does not allow the action: the record was already reviewed, or the membership is already suspended or active. |
 | `415` | `unsupported_media_type` | The request body is not `application/json`. |
 | `429` | `throttled` | The applicable rate limit was reached. Includes `Retry-After` in seconds. |
+| `500` | `server_error` | The server failed unexpectedly. The response says nothing more; the server log records the exception type, route pattern, view and user ID, without the exception message, query string, headers or body. |
 
-The local API uses Django's in-process cache for counters. The anonymous budget is 30 requests per minute per peer IP and token obtain has an additional 5 per minute per peer IP. Authenticated requests, including dashboard reads, have a 120 per minute user budget, and record creation and reviews share an additional 30 per minute user budget. Authentication and permission failures can occur before a throttle runs. The app uses the immediate peer address for IP counters. A shared cache and trusted proxy configuration are deployment work.
+`ve_platform/tests/test_api_errors.py` makes a real request for each of these errors and checks the envelope and headers.
+
+### Request limits
+
+| Budget | Limit | Applies to | Counted per |
+|---|---|---|---|
+| Anonymous | 30 per minute | Every request without credentials | Client IP |
+| User | 120 per minute | Every authenticated request | Account |
+| Sign-in | 5 per minute | Token obtain, refresh and sign-out together | Client IP |
+| Record writes | 30 per minute | Record registration, approval and rejection together | Account |
+| Dashboards | 60 per minute | Both dashboard routes together | Account |
+
+A route budget is added to the anonymous and user budgets, never in place of them, so a dashboard read also counts toward the user's 120. The first exhausted budget answers `429` with `Retry-After`.
+
+- **Shared counters.** With `REDIS_URL` set, every application process counts in one Redis, so a client cannot multiply its budget by reaching different processes. Without it, each process keeps its own in-memory counters, which only suits a single development server. If Redis is unreachable, throttled requests fail with `500` within two seconds instead of being let through unlimited.
+- **Client identity.** With `TRUSTED_PROXY_COUNT=0` (the default), IP budgets use the address of the connecting peer and ignore `X-Forwarded-For`, which any client can set. Behind proxies you control, set the count to the number of proxies that append to `X-Forwarded-For`. The API then uses the address that many hops from the end of the header.
+- **Order of checks.** On protected routes, authentication and the route's permission run before the budgets. Missing or invalid credentials (`401`) and route-level refusals (`403`), such as an officer requesting the HQ dashboard, the user directory or a membership change, are never counted and never return `429`. Refusals decided by the operation itself come after the budgets and do count: a review in a country the caller does not administer (`403`), a registration in an unavailable country (`403`), or a target outside the caller's scope (`404`). The token routes need no prior credentials, so every attempt there, including a wrong password, counts toward the sign-in budget.
+- **Small overshoot.** Each budget is read and then updated as two cache operations, so simultaneous requests can let a few more through than the limit. The budgets slow abuse; they are not exact quotas.
+- **Browser sign-in.** The Django login and admin login forms are not API routes and are not covered by these budgets. Protect them, and the whole site, with coarse per-IP limits at the load balancer or CDN, which also absorb floods the application should never see.
 
 Swagger UI and the schema endpoint are available in debug mode when `API_DOCS_ENABLED=True`. Swagger assets are served locally and bearer authorization is cleared on reload. CI validates the generated OpenAPI schema.

@@ -24,6 +24,12 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U lep -d lep"
           --health-interval 2s --health-timeout 2s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 2s --health-retries 30
     env:
       DATABASE_URL: postgresql://lep:ci-only-password@localhost:5432/lep
       DJANGO_SECRET_KEY: ci-only-secret-key-not-used-outside-this-workflow
@@ -45,9 +51,19 @@ jobs:
         run: python manage.py check
       - name: Migrate a fresh PostgreSQL database (and rerun)
         run: python manage.py migrate --noinput && python manage.py migrate --noinput
+      - name: Deployment checks with production values
+        env:
+          DJANGO_DEBUG: "False"
+          DJANGO_ALLOWED_HOSTS: lep.example.org
+        run: |
+          DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
+            python manage.py check --deploy --fail-level WARNING
       - name: Detect missing migrations
         run: python manage.py makemigrations --check --dry-run
       - name: Validate the OpenAPI schema
         run: python manage.py spectacular --validate --fail-on-warn --file "$RUNNER_TEMP/openapi.yaml"
       - name: Tests with the 100% coverage gate and badge check
+        env:
+          # Lets the shared-counter test run against a real Redis.
+          TEST_REDIS_URL: redis://localhost:6379/15
         run: scripts/test

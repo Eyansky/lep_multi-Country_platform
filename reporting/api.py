@@ -3,7 +3,7 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.api import validate_query_params
+from core.api import DashboardRateThrottle, RouteThrottleMixin, validate_query_params
 from core.api_schema import APIErrorSerializer
 from countries.policy import is_hq
 
@@ -16,7 +16,13 @@ class IsLEPAdministrator(BasePermission):
         return is_hq(request.user)
 
 
-class LEPDashboardView(APIView):
+class DashboardView(RouteThrottleMixin, APIView):
+    """Both dashboards share one read budget per user."""
+
+    route_throttle_classes = (DashboardRateThrottle,)
+
+
+class LEPDashboardView(DashboardView):
     permission_classes = (IsAuthenticated, IsLEPAdministrator)
 
     @extend_schema(
@@ -35,7 +41,7 @@ class LEPDashboardView(APIView):
         return Response(LEPDashboardSerializer(lep_overview(request.user)).data)
 
 
-class CountryDashboardView(APIView):
+class CountryDashboardView(DashboardView):
     @extend_schema(
         summary="Get one country's dashboard",
         description="Figures for a country the caller can view.",

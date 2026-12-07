@@ -5,6 +5,8 @@ from accounts.api import (
     OfficerReactivateView,
     OfficerSuspendView,
     TokenObtainView,
+    TokenRefreshPairView,
+    TokenRevokeView,
     UserDirectoryView,
 )
 from countries.api import CountryDetailView, CountryListView
@@ -20,6 +22,8 @@ app_name = "api_v1"
 
 urlpatterns = [
     path("auth/token/", TokenObtainView.as_view(), name="token-obtain"),
+    path("auth/token/refresh/", TokenRefreshPairView.as_view(), name="token-refresh"),
+    path("auth/token/blacklist/", TokenRevokeView.as_view(), name="token-blacklist"),
     path("countries/", CountryListView.as_view(), name="country-list"),
     path("countries/<int:pk>/", CountryDetailView.as_view(), name="country-detail"),
     path(
