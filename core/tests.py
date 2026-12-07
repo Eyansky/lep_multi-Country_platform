@@ -228,6 +228,8 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
         "/api/v1/auth/token/": {"post"},
         "/api/v1/countries/": {"get"},
         "/api/v1/countries/{id}/": {"get"},
+        "/api/v1/countries/{id}/dashboard/": {"get"},
+        "/api/v1/dashboard/": {"get"},
         "/api/v1/records/": {"get", "post"},
         "/api/v1/records/{id}/": {"get"},
     }

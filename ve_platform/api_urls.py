@@ -4,6 +4,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from accounts.api import TokenObtainView
 from countries.api import CountryDetailView, CountryListView
 from records.api import RecordDetailView, RecordListCreateView
+from reporting.api import CountryDashboardView, LEPDashboardView
 
 app_name = "api_v1"
 
@@ -11,6 +12,12 @@ urlpatterns = [
     path("auth/token/", TokenObtainView.as_view(), name="token-obtain"),
     path("countries/", CountryListView.as_view(), name="country-list"),
     path("countries/<int:pk>/", CountryDetailView.as_view(), name="country-detail"),
+    path(
+        "countries/<int:pk>/dashboard/",
+        CountryDashboardView.as_view(),
+        name="country-dashboard",
+    ),
+    path("dashboard/", LEPDashboardView.as_view(), name="dashboard"),
     path("records/", RecordListCreateView.as_view(), name="record-list"),
     path("records/<int:pk>/", RecordDetailView.as_view(), name="record-detail"),
     path("schema/", SpectacularAPIView.as_view(), name="schema"),
