@@ -68,7 +68,7 @@ class AccessDemoCommandTests(TestCase):
     def test_seed_generates_password_once(self):
         with patch.dict(os.environ, DEMO_PASSWORD=""):
             with patch(
-                "accounts.management.commands.seed_access_demo.token_urlsafe",
+                "accounts.management.demo.token_urlsafe",
                 return_value="generated-local-password",
             ):
                 self.assertIn("Generated demo_user password:", self.seed())
@@ -161,7 +161,7 @@ class AccessDemoCommandTests(TestCase):
         output = StringIO()
 
         with patch(
-            "accounts.management.commands.seed_access_demo.countries_with_roles",
+            "accounts.management.demo.countries_with_roles",
             return_value=countries_with_roles(user).none(),
         ):
             with self.assertRaisesMessage(
