@@ -69,14 +69,21 @@ class RecordCreateSerializer(serializers.Serializer):
             "null": PROGRAM_SELECTION_ERROR,
         },
     )
-    beneficiary_reference = RecordTextField(max_length=40)
-    registration_date = serializers.DateField()
+    beneficiary_reference = RecordTextField(
+        min_length=3,
+        max_length=40,
+        help_text="Letters, digits and hyphens. Unique within the country.",
+    )
+    registration_date = serializers.DateField(
+        help_text="Today or earlier in the selected country's timezone."
+    )
     verification_reference = RecordTextField(
         max_length=64,
         required=False,
         allow_null=True,
         allow_blank=True,
         write_only=True,
+        help_text="Required when the country requires verification.",
     )
 
     def validate_country(self, country_id):
@@ -100,9 +107,17 @@ class RecordFiltersSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=BeneficiaryRecord.Status, required=False)
     district = serializers.IntegerField(min_value=1, required=False)
     program = serializers.IntegerField(min_value=1, required=False)
-    registered_after = serializers.DateField(required=False)
-    registered_before = serializers.DateField(required=False)
-    search = serializers.CharField(max_length=40, required=False)
+    registered_after = serializers.DateField(
+        required=False, help_text="Inclusive lower bound."
+    )
+    registered_before = serializers.DateField(
+        required=False, help_text="Inclusive upper bound."
+    )
+    search = serializers.CharField(
+        max_length=40,
+        required=False,
+        help_text="Case-insensitive beneficiary-reference prefix.",
+    )
     ordering = serializers.ChoiceField(
         choices=RECORD_ORDERINGS, default="-registration_date"
     )

@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles import finders
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
@@ -151,3 +152,82 @@ def test_token_request_errors_use_the_api_envelope(api_client):
 
 def test_unexpected_errors_are_left_to_django():
     assert api_exception_handler(RuntimeError("internal"), {}) is None
+
+
+def test_swagger_uses_local_assets_and_the_versioned_schema(api_client, settings):
+    settings.DEBUG = True
+    settings.API_DOCS_ENABLED = True
+    response = api_client.get(reverse("api_v1:docs"))
+    css = "drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css"
+    js = "drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js"
+
+    assert response.status_code == 200
+    for asset in (css, js):
+        assert finders.find(asset)
+        assert f"/static/{asset}".encode() in response.content
+    assert reverse("api_v1:schema").encode() in response.content
+    assert b'"persistAuthorization": false' in response.content
+    assert b"cdn.jsdelivr.net" not in response.content
+
+
+@pytest.mark.parametrize(("debug", "enabled"), [(False, True), (True, False)])
+def test_api_docs_and_schema_are_disabled_outside_enabled_debug(
+    api_client, settings, debug, enabled
+):
+    settings.DEBUG = debug
+    settings.API_DOCS_ENABLED = enabled
+    for name in ("api_v1:schema", "api_v1:docs"):
+        assert api_client.get(reverse(name)).status_code == 404
+
+
+def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
+    api_client, settings
+):
+    settings.DEBUG = True
+    settings.API_DOCS_ENABLED = True
+    response = api_client.get(
+        reverse("api_v1:schema"), HTTP_ACCEPT="application/vnd.oai.openapi+json"
+    )
+
+    assert response.status_code == 200
+    schema = response.json()
+    assert {path: set(methods) for path, methods in schema["paths"].items()} == {
+        "/api/v1/auth/token/": {"post"},
+        "/api/v1/countries/": {"get"},
+        "/api/v1/countries/{id}/": {"get"},
+        "/api/v1/records/": {"get", "post"},
+        "/api/v1/records/{id}/": {"get"},
+    }
+    record_operations = schema["paths"]["/api/v1/records/"]
+    assert set(record_operations["post"]["responses"]) >= {
+        "201",
+        "400",
+        "401",
+        "403",
+        "429",
+    }
+    assert record_operations["post"]["security"] == [
+        {"jwtAuth": []},
+        {"cookieAuth": []},
+    ]
+    assert {
+        parameter["name"] for parameter in record_operations["get"]["parameters"]
+    } == {
+        "country",
+        "district",
+        "ordering",
+        "page",
+        "page_size",
+        "program",
+        "registered_after",
+        "registered_before",
+        "search",
+        "status",
+    }
+    components = schema["components"]["schemas"]
+    write_fields = components["RecordCreateRequest"]["properties"]
+    assert write_fields["verification_reference"]["writeOnly"] is True
+    assert "status" not in write_fields
+    read_fields = components["Record"]["properties"]
+    assert read_fields["has_verification_reference"]["type"] == "boolean"
+    assert "verification_reference" not in read_fields

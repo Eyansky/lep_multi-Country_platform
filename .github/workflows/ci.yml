@@ -47,5 +47,7 @@ jobs:
         run: python manage.py migrate --noinput && python manage.py migrate --noinput
       - name: Detect missing migrations
         run: python manage.py makemigrations --check --dry-run
+      - name: Validate the OpenAPI schema
+        run: python manage.py spectacular --validate --fail-on-warn --file "$RUNNER_TEMP/openapi.yaml"
       - name: Tests with the 100% coverage gate and badge check
         run: scripts/test

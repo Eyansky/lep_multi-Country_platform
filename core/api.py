@@ -1,5 +1,7 @@
+from django.conf import settings
 from rest_framework import exceptions
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import BasePermission
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import exception_handler
 
@@ -49,3 +51,10 @@ class BusinessPagination(PageNumberPagination):
     page_size_query_param = "page_size"
     max_page_size = 100
     last_page_strings = ()
+
+
+class DevelopmentDocsOnly(BasePermission):
+    def has_permission(self, request, view):
+        if not settings.DEBUG or not settings.API_DOCS_ENABLED:
+            raise exceptions.NotFound
+        return True

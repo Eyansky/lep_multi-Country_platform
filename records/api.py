@@ -1,8 +1,10 @@
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import status
 from rest_framework.generics import ListCreateAPIView, RetrieveAPIView
 from rest_framework.response import Response
 
 from core.api import RecordWriteRateThrottle
+from core.api_schema import APIErrorSerializer
 from countries.policy import scope_country_rows
 
 from .models import BeneficiaryRecord
@@ -34,6 +36,30 @@ class ScopedRecordQueryset:
         return scope_country_rows(self.request.user, records)
 
 
+@extend_schema_view(
+    get=extend_schema(
+        summary="List accessible beneficiary records",
+        parameters=[RecordFiltersSerializer],
+        responses={
+            200: RecordSerializer,
+            400: APIErrorSerializer,
+            401: APIErrorSerializer,
+            404: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    ),
+    post=extend_schema(
+        summary="Register a beneficiary",
+        request=RecordCreateSerializer,
+        responses={
+            201: RecordSerializer,
+            400: APIErrorSerializer,
+            401: APIErrorSerializer,
+            403: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    ),
+)
 class RecordListCreateView(ScopedRecordQueryset, ListCreateAPIView):
     def get_throttles(self):
         throttles = super().get_throttles()
@@ -65,5 +91,16 @@ class RecordListCreateView(ScopedRecordQueryset, ListCreateAPIView):
         )
 
 
+@extend_schema_view(
+    get=extend_schema(
+        summary="Get a beneficiary record",
+        responses={
+            200: RecordSerializer,
+            401: APIErrorSerializer,
+            404: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    )
+)
 class RecordDetailView(ScopedRecordQueryset, RetrieveAPIView):
     pass

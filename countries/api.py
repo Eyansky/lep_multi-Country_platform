@@ -1,4 +1,7 @@
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.generics import ListAPIView, RetrieveAPIView
+
+from core.api_schema import APIErrorSerializer
 
 from .models import Country
 from .policy import countries_with_roles
@@ -12,10 +15,32 @@ class ScopedCountryQueryset:
         return countries_with_roles(self.request.user)
 
 
+@extend_schema_view(
+    get=extend_schema(
+        summary="List accessible countries",
+        responses={
+            200: CountryListSerializer,
+            401: APIErrorSerializer,
+            404: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    )
+)
 class CountryListView(ScopedCountryQueryset, ListAPIView):
     serializer_class = CountryListSerializer
 
 
+@extend_schema_view(
+    get=extend_schema(
+        summary="Get country details and workflow flags",
+        responses={
+            200: CountryDetailSerializer,
+            401: APIErrorSerializer,
+            404: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    )
+)
 class CountryDetailView(ScopedCountryQueryset, RetrieveAPIView):
     serializer_class = CountryDetailSerializer
 
