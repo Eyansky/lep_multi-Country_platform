@@ -3,7 +3,12 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from accounts.api import TokenObtainView, UserDirectoryView
 from countries.api import CountryDetailView, CountryListView
-from records.api import RecordDetailView, RecordListCreateView
+from records.api import (
+    RecordApproveView,
+    RecordDetailView,
+    RecordListCreateView,
+    RecordRejectView,
+)
 from reporting.api import CountryDashboardView, LEPDashboardView
 
 app_name = "api_v1"
@@ -20,6 +25,12 @@ urlpatterns = [
     path("dashboard/", LEPDashboardView.as_view(), name="dashboard"),
     path("records/", RecordListCreateView.as_view(), name="record-list"),
     path("records/<int:pk>/", RecordDetailView.as_view(), name="record-detail"),
+    path(
+        "records/<int:pk>/approve/",
+        RecordApproveView.as_view(),
+        name="record-approve",
+    ),
+    path("records/<int:pk>/reject/", RecordRejectView.as_view(), name="record-reject"),
     path("users/", UserDirectoryView.as_view(), name="user-directory"),
     path("schema/", SpectacularAPIView.as_view(), name="schema"),
     path(

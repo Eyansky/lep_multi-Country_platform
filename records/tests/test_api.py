@@ -81,6 +81,8 @@ def test_real_bearer_registration_and_hq_readback(
         "program": {"id": program.pk, "name": program.name},
         "registration_date": "2026-01-01",
         "has_verification_reference": True,
+        "reviewed_by": None,
+        "reviewed_at": None,
         "created_at": record.created_at.isoformat().replace("+00:00", "Z"),
     }
     assert record.created_by == officer

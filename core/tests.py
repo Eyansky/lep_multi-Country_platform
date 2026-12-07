@@ -309,6 +309,8 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
         "/api/v1/dashboard/": {"get"},
         "/api/v1/records/": {"get", "post"},
         "/api/v1/records/{id}/": {"get"},
+        "/api/v1/records/{id}/approve/": {"post"},
+        "/api/v1/records/{id}/reject/": {"post"},
         "/api/v1/users/": {"get"},
     }
     directory = schema["paths"]["/api/v1/users/"]["get"]
@@ -355,6 +357,22 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
     read_fields = components["Record"]["properties"]
     assert read_fields["has_verification_reference"]["type"] == "boolean"
     assert "verification_reference" not in read_fields
+    assert {"reviewed_by", "reviewed_at"} <= set(read_fields)
+
+    for decision in ("approve", "reject"):
+        review = schema["paths"][f"/api/v1/records/{{id}}/{decision}/"]["post"]
+        assert set(review["responses"]) == {
+            "200",
+            "400",
+            "401",
+            "403",
+            "404",
+            "409",
+            "429",
+        }
+    note = components["RecordReviewRequest"]["properties"]["note"]
+    assert note["maxLength"] == 500
+    assert "conflict" in components["CodeEnum"]["enum"]
 
 
 @pytest.mark.django_db
