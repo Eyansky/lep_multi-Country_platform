@@ -5,7 +5,6 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_
 from rest_framework.generics import GenericAPIView, ListAPIView
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.views import (
     TokenBlacklistView,
@@ -16,6 +15,7 @@ from rest_framework_simplejwt.views import (
 from core.api import (
     PAGINATION_QUERY_PARAMS,
     AuthRateThrottle,
+    RouteThrottleMixin,
     domain_errors,
     validate_query_params,
 )
@@ -51,8 +51,8 @@ MEMBERSHIP_FILTERS = {
         },
     )
 )
-class TokenObtainView(TokenObtainPairView):
-    throttle_classes = [AnonRateThrottle, AuthRateThrottle]
+class TokenObtainView(RouteThrottleMixin, TokenObtainPairView):
+    route_throttle_classes = (AuthRateThrottle,)
 
 
 @extend_schema_view(
@@ -71,9 +71,9 @@ class TokenObtainView(TokenObtainPairView):
         },
     )
 )
-class TokenRefreshPairView(TokenRefreshView):
+class TokenRefreshPairView(RouteThrottleMixin, TokenRefreshView):
     serializer_class = TokenRefreshSerializer
-    throttle_classes = [AnonRateThrottle, AuthRateThrottle]
+    route_throttle_classes = (AuthRateThrottle,)
 
 
 @extend_schema_view(
@@ -92,8 +92,8 @@ class TokenRefreshPairView(TokenRefreshView):
         },
     )
 )
-class TokenRevokeView(TokenBlacklistView):
-    throttle_classes = [AnonRateThrottle, AuthRateThrottle]
+class TokenRevokeView(RouteThrottleMixin, TokenBlacklistView):
+    route_throttle_classes = (AuthRateThrottle,)
 
 
 class CanViewDirectory(BasePermission):

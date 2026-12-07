@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from core.api import (
     PAGINATION_QUERY_PARAMS,
     RecordWriteRateThrottle,
+    RouteThrottleMixin,
     domain_errors,
     validate_query_params,
 )
@@ -54,14 +55,6 @@ class ScopedRecordQueryset:
         return scope_country_rows(self.request.user, self.serialized_records())
 
 
-class RecordWriteThrottleMixin:
-    def get_throttles(self):
-        throttles = super().get_throttles()
-        if self.request.method == "POST":
-            throttles.append(RecordWriteRateThrottle())
-        return throttles
-
-
 @extend_schema_view(
     get=extend_schema(
         summary="List accessible beneficiary records",
@@ -86,9 +79,10 @@ class RecordWriteThrottleMixin:
         },
     ),
 )
-class RecordListCreateView(
-    RecordWriteThrottleMixin, ScopedRecordQueryset, ListCreateAPIView
-):
+class RecordListCreateView(RouteThrottleMixin, ScopedRecordQueryset, ListCreateAPIView):
+    route_throttle_classes = (RecordWriteRateThrottle,)
+    route_throttle_methods = ("POST",)
+
     def filter_queryset(self, queryset):
         serializer = RecordFiltersSerializer(data=self.request.query_params)
         validate_query_params(
@@ -155,9 +149,10 @@ def review_schema(decision):
     )
 
 
-class RecordReviewView(RecordWriteThrottleMixin, ScopedRecordQueryset, GenericAPIView):
+class RecordReviewView(RouteThrottleMixin, ScopedRecordQueryset, GenericAPIView):
     """Approve or reject one record. The URL pattern sets the decision."""
 
+    route_throttle_classes = (RecordWriteRateThrottle,)
     decision = None
 
     def post(self, request, pk):

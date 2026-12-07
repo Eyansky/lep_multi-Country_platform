@@ -122,6 +122,25 @@ class RecordWriteRateThrottle(UserRateThrottle):
     scope = "records_write"
 
 
+class RouteThrottleMixin:
+    """Add a route's own budgets on top of the global anonymous and user ones.
+
+    Setting ``throttle_classes`` on a view would replace the global budgets;
+    this keeps them and appends ``route_throttle_classes``, optionally only
+    for the HTTP methods in ``route_throttle_methods``.
+    """
+
+    route_throttle_classes = ()
+    route_throttle_methods = None
+
+    def get_throttles(self):
+        throttles = super().get_throttles()
+        methods = self.route_throttle_methods
+        if methods is None or self.request.method in methods:
+            throttles.extend(throttle() for throttle in self.route_throttle_classes)
+        return throttles
+
+
 class BusinessPagination(PageNumberPagination):
     page_size = 25
     page_size_query_param = "page_size"
