@@ -188,6 +188,26 @@ def test_invalid_review_bodies_receive_400_without_changes(api_client, pending, 
     assert not AuditEvent.objects.exists()
 
 
+def test_unknown_review_fields_are_rejected_instead_of_ignored(
+    api_client, pending, admin
+):
+    response = review(
+        api_client,
+        pending.pk,
+        "reject",
+        admin,
+        {"notes": "Duplicate household.", "status": "active"},
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["details"] == {
+        "notes": ["Unknown field."],
+        "status": ["Unknown field."],
+    }
+    assert BeneficiaryRecord.objects.get(pk=pending.pk).status == Status.PENDING
+    assert not AuditEvent.objects.exists()
+
+
 def test_review_requires_authentication_and_post(api_client, pending, admin):
     anonymous = review(api_client, pending.pk, "approve")
     assert anonymous.status_code == 401

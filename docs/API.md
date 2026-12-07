@@ -110,7 +110,7 @@ Use `lep_admin` to obtain a separate access token and GET `/api/v1/records/{id}/
 
 ## Review pending records
 
-Records that start `pending` wait for an administrator of their country. `POST /api/v1/records/{id}/approve/` makes the record `active`, and `POST /api/v1/records/{id}/reject/` makes it `rejected`. Both decisions are final. The JSON body is optional and accepts one field, `note`: a reason of at most 500 characters, kept with the review's audit event and not returned in record responses. The record, its reviewer and its audit event are saved in one transaction.
+Records that start `pending` wait for an administrator of their country. `POST /api/v1/records/{id}/approve/` makes the record `active`, and `POST /api/v1/records/{id}/reject/` makes it `rejected`. Both decisions are final. The JSON body is optional and accepts one field, `note`: a reason of at most 500 characters, kept with the review's audit event and not returned in record responses. Any other field, such as a mistyped `notes`, returns `400` instead of being ignored. The record, its reviewer and its audit event are saved in one transaction.
 
 The response is the updated record, the same as `GET /api/v1/records/{id}/`. `reviewed_by` holds the reviewer's `id` and `username`, and `reviewed_at` is the review time in UTC. Both are `null` until a record is reviewed.
 
@@ -119,6 +119,7 @@ The response is the updated record, the same as `GET /api/v1/records/{id}/`. `re
 | The record is outside the caller's countries, or the ID is unknown | `404` `not_found` |
 | The caller can see the record but does not administer its country. This includes LEP administrators and officers. | `403` `permission_denied` |
 | The record is already `active` or `rejected` | `409` `conflict` |
+| The body is not a JSON object or has a field other than `note`. This is checked first, because it says nothing about the record. | `400` `validation_error` |
 | `note` is not text or is longer than 500 characters | `400` `validation_error` with `details.note` |
 
 A pending record can still be reviewed after its country stops requiring approval. The audit event records whether approval was required at review time. Reviews count against the record write budget.

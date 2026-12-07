@@ -161,9 +161,17 @@ class RecordReviewView(RecordWriteThrottleMixin, ScopedRecordQueryset, GenericAP
     decision = None
 
     def post(self, request, pk):
+        # The body's shape is checked first; it says nothing about the record.
+        # The note's value is checked by the review, after authority and state.
         if not isinstance(request.data, Mapping):
             raise exceptions.ValidationError(
                 {"non_field_errors": ["Send a JSON object."]}
+            )
+        unknown = sorted(set(request.data) - set(RecordReviewSerializer().fields))
+        if unknown:
+            # A mistyped "note" must not be dropped silently.
+            raise exceptions.ValidationError(
+                {name: ["Unknown field."] for name in unknown}
             )
         with domain_errors():
             record = review_record(
