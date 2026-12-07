@@ -363,17 +363,18 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
             self.message_user(request, f"{decision.label} {record}.", messages.SUCCESS)
         return HttpResponseRedirect(change_url)
 
-    def change_view(self, request, object_id, form_url="", extra_context=None):
-        context = dict(extra_context or {})
-        record = self.get_object(request, unquote(object_id))
-        if record is not None and self.can_review(request, record):
+    def render_change_form(
+        self, request, context, add=False, change=False, form_url="", obj=None
+    ):
+        # The change view already loaded the record; reuse it for the panel.
+        if obj is not None and self.can_review(request, obj):
             context["review_urls"] = {
                 decision: reverse(
                     f"admin:records_beneficiaryrecord_{decision}",
-                    args=(record.pk,),
+                    args=(obj.pk,),
                     current_app=self.admin_site.name,
                 )
                 for decision in ReviewDecision
             }
             context["review_note_max_length"] = REVIEW_NOTE_MAX_LENGTH
-        return super().change_view(request, object_id, form_url, context)
+        return super().render_change_form(request, context, add, change, form_url, obj)

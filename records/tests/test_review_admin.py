@@ -2,7 +2,9 @@ import pytest
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth.models import Group
 from django.contrib.messages import get_messages
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from pytest_django.asserts import assertContains, assertNotContains
 
@@ -318,3 +320,21 @@ def test_bulk_rejection_with_nothing_reviewable_changes_nothing(client, setup):
     ]
     assert statuses(setup["first"]) == [Status.PENDING]
     assert not AuditEvent.objects.exists()
+
+
+def test_change_page_loads_the_record_once(client, setup):
+    client.force_login(setup["admin"])
+    record_table = f'FROM "{BeneficiaryRecord._meta.db_table}"'
+
+    with CaptureQueriesContext(connection) as queries:
+        page = client.get(url("change", setup["first"]))
+
+    assertContains(page, "review-form")
+    # Full loads of the record, leaving out the scoped permission checks.
+    record_loads = [
+        query["sql"]
+        for query in queries.captured_queries
+        if query["sql"].startswith('SELECT "records_beneficiaryrecord"."id"')
+        and record_table in query["sql"]
+    ]
+    assert len(record_loads) == 1, record_loads
