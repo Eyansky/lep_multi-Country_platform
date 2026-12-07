@@ -1,16 +1,22 @@
 from django.contrib import admin, messages
+from django.contrib.admin.utils import unquote
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.http import HttpResponseRedirect
+from django.http import HttpResponseNotAllowed, HttpResponseRedirect
 from django.template.response import TemplateResponse
-from django.urls import reverse
+from django.urls import path, reverse
+from django.utils.translation import ngettext
 
 from accounts.admin_access import OperatorOnlyAdmin
+from core.exceptions import InvalidTransition
 from countries.admin_access import CountryScopedAdmin
 from countries.policy import visible_countries, writable_countries
 
 from .forms import ReferenceDataForm, RegistrationCountryForm, RegistrationForm
 from .models import BeneficiaryRecord, District, Program
-from .services import register
+from .services import REVIEW_NOTE_MAX_LENGTH, register, review_record
+
+# Past-tense verb for each review decision, used in admin messages.
+REVIEWED = {"approve": "Approved", "reject": "Rejected"}
 
 
 class ReferenceDataAdmin(OperatorOnlyAdmin, admin.ModelAdmin):
@@ -72,6 +78,8 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
         "reviewed_by",
     )
     search_fields = ("beneficiary_reference",)
+    actions = ("approve_selected", "reject_selected")
+    change_form_template = "admin/records/beneficiaryrecord/change_form.html"
     readonly_fields = fields = (
         *list_display,
         "verification",
@@ -183,3 +191,135 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
                 "form": form if country is not None else selection,
             },
         )
+
+    def has_review_permission(self, request):
+        """Show review actions only to an active local administrator."""
+        return (
+            request.user.is_active
+            and request.user.is_staff
+            and writable_countries(request.user, administrator=True).exists()
+        )
+
+    def can_review(self, request, record):
+        return (
+            record.status == BeneficiaryRecord.Status.PENDING
+            and writable_countries(request.user, administrator=True)
+            .filter(pk=record.country_id)
+            .exists()
+        )
+
+    def review_selected(self, request, queryset, decision):
+        reviewed = skipped = 0
+        # Each record is reviewed in its own locked transaction. Records the
+        # caller may only view, or that are no longer pending, are skipped.
+        for record_id in queryset.values_list("pk", flat=True):
+            try:
+                review_record(
+                    actor=request.user, record_id=record_id, decision=decision
+                )
+            except (
+                BeneficiaryRecord.DoesNotExist,
+                PermissionDenied,
+                InvalidTransition,
+            ):
+                skipped += 1
+            else:
+                reviewed += 1
+        if reviewed:
+            self.message_user(
+                request,
+                ngettext(
+                    "%(verb)s %(count)d record.",
+                    "%(verb)s %(count)d records.",
+                    reviewed,
+                )
+                % {"verb": REVIEWED[decision], "count": reviewed},
+                messages.SUCCESS,
+            )
+        if skipped:
+            self.message_user(
+                request,
+                ngettext(
+                    "Skipped %(count)d record that is not pending or not in a "
+                    "country you administer.",
+                    "Skipped %(count)d records that are not pending or not in a "
+                    "country you administer.",
+                    skipped,
+                )
+                % {"count": skipped},
+                messages.WARNING,
+            )
+
+    @admin.action(
+        description="Approve selected pending records", permissions=("review",)
+    )
+    def approve_selected(self, request, queryset):
+        self.review_selected(request, queryset, "approve")
+
+    @admin.action(
+        description="Reject selected pending records", permissions=("review",)
+    )
+    def reject_selected(self, request, queryset):
+        self.review_selected(request, queryset, "reject")
+
+    def get_urls(self):
+        info = self.opts.app_label, self.opts.model_name
+        review_urls = [
+            path(
+                f"<path:object_id>/{decision}/",
+                self.admin_site.admin_view(self.review_view),
+                {"decision": decision},
+                name="{}_{}_{}".format(*info, decision),
+            )
+            for decision in REVIEWED
+        ]
+        # Before the catch-all that redirects unknown object URLs.
+        return review_urls + super().get_urls()
+
+    def review_view(self, request, object_id, decision):
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        record = self.get_object(request, unquote(object_id))
+        if record is None:
+            return self._get_obj_does_not_exist_redirect(request, self.opts, object_id)
+        change_url = reverse(
+            "admin:records_beneficiaryrecord_change",
+            args=(record.pk,),
+            current_app=self.admin_site.name,
+        )
+        try:
+            review_record(
+                actor=request.user,
+                record_id=record.pk,
+                decision=decision,
+                note=request.POST.get("note", ""),
+            )
+        except InvalidTransition:
+            self.message_user(
+                request,
+                "This record has already been reviewed.",
+                messages.ERROR,
+            )
+        except ValidationError as error:
+            for message in error.messages:
+                self.message_user(request, message, messages.ERROR)
+        else:
+            self.message_user(
+                request, f"{REVIEWED[decision]} {record}.", messages.SUCCESS
+            )
+        return HttpResponseRedirect(change_url)
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        context = dict(extra_context or {})
+        record = self.get_object(request, unquote(object_id))
+        if record is not None and self.can_review(request, record):
+            context["review_urls"] = {
+                decision: reverse(
+                    f"admin:records_beneficiaryrecord_{decision}",
+                    args=(record.pk,),
+                    current_app=self.admin_site.name,
+                )
+                for decision in REVIEWED
+            }
+            context["review_note_max_length"] = REVIEW_NOTE_MAX_LENGTH
+        return super().change_view(request, object_id, form_url, context)
