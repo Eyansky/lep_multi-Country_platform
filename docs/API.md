@@ -4,7 +4,7 @@ Use `/api/v1/` with JSON requests and responses. Paths end in a slash. IDs are i
 
 ## Authentication and roles
 
-`POST /api/v1/auth/token/` accepts a Django username and password. It returns an `access` token valid for 10 minutes and a `refresh` token valid for one day (`JWT_ACCESS_MINUTES` and `JWT_REFRESH_DAYS` change these). Send `Authorization: Bearer <access>` for protected requests. When the access token expires, the API returns `401` with `token_not_valid`. Send the refresh token to `POST /api/v1/auth/token/refresh/` for a new pair. Each refresh token works once: the refresh returns a new `refresh` token and blacklists the one sent, so a replayed or copied refresh token gets `401`. If two requests send the same refresh token at once, one receives the new pair and the other gets `401`. To sign out, send the refresh token to `POST /api/v1/auth/token/blacklist/`. Token obtain, refresh and sign-out share one budget of 5 requests per minute per client IP.
+`POST /api/v1/auth/token/` accepts a Django username and password. It returns an `access` token valid for 10 minutes and a `refresh` token valid for one day (`JWT_ACCESS_MINUTES` and `JWT_REFRESH_DAYS` change these). Send `Authorization: Bearer <access>` for protected requests. When the access token expires, the API returns `401` with `token_not_valid`. Send the refresh token to `POST /api/v1/auth/token/refresh/` to receive a new pair and blacklist the refresh token you sent. On PostgreSQL, if two requests refresh the same token at once, one receives a new pair and the other gets `401`. To sign out, send the refresh token to `POST /api/v1/auth/token/blacklist/`. Both endpoints return `401 token_not_valid` for a refresh token whose outstanding record is missing or blacklisted. Token obtain, refresh and sign-out share one budget of 5 requests per minute per client IP.
 
 Signing out stops the refresh token, not access tokens already issued. Those keep working until they expire, at most 10 minutes later. Access is still checked on every request: deactivating an account refuses its existing access tokens and its refresh tokens at once, and suspending a membership removes that country from the next request of every token the person holds.
 
@@ -74,7 +74,7 @@ The seeded demo gives these results for the four accounts that cover each kind o
 
 A refused registration, review or membership change leaves the records, memberships and audit events unchanged.
 
-An account with no assignment receives empty country and record lists. It gets `403` for the HQ dashboard, the directory, registration and officer changes, and `404` for country details, country dashboards and reviews. A deactivated account's existing access tokens receive `401` on every operation, and its admin session is signed out on the next request. `ve_platform/tests/test_tenant_isolation.py` checks both cases.
+An account with no assignment receives empty country and record lists. It gets `403` for the HQ dashboard, the directory, registration and officer changes, and `404` for country details, country dashboards and reviews. While an account is inactive, authenticated API requests receive `401` and Django admin redirects to sign-in. Reactivating the account restores access with any session or token that is still valid. `ve_platform/tests/test_tenant_isolation.py` covers these transitions.
 
 ### Record filters
 

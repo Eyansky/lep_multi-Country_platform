@@ -1,8 +1,8 @@
 """Competing API writes, each on its own PostgreSQL connection.
 
-The requests start together, so they overlap inside the database. Exactly one
-succeeds and writes one audit event. The other receives a clean error and
-changes nothing.
+The requests start together on separate connections. Exactly one succeeds and
+writes one audit event. The other receives a clean error and changes nothing.
+The tests using run_during_row_lock separately verify behavior after a wait.
 """
 
 from datetime import date
@@ -83,8 +83,13 @@ def test_duplicate_registrations_commit_one_record_and_one_audit(
     record = BeneficiaryRecord.objects.get()
     assert record.pk == created.data["id"]
     audit = AuditEvent.objects.get()
-    assert (audit.action, audit.object_id) == ("record.created", record.pk)
-    assert audit.actor_id == record.created_by_id
+    assert (audit.action, audit.object_id, audit.country_id) == (
+        "record.created",
+        record.pk,
+        essos.pk,
+    )
+    winning_officer = officers[0] if created is responses[0] else officers[1]
+    assert audit.actor_id == record.created_by_id == winning_officer.pk
 
 
 def test_competing_reviews_record_one_decision_and_one_audit(essos, make_user, race):
@@ -117,10 +122,13 @@ def test_competing_reviews_record_one_decision_and_one_audit(essos, make_user, r
     record.refresh_from_db()
     assert (record.status, record.reviewed_by) == (status, reviewer)
     assert winner.data["status"] == status
-    reviews = AuditEvent.objects.exclude(action="record.created")
-    assert [(event.action, event.actor_id) for event in reviews] == [
-        (action, reviewer.pk)
-    ]
+    audit = AuditEvent.objects.exclude(action="record.created").get()
+    assert (audit.action, audit.actor_id, audit.object_id, audit.country_id) == (
+        action,
+        reviewer.pk,
+        record.pk,
+        essos.pk,
+    )
 
 
 def test_competing_suspensions_change_the_membership_once(essos, make_user, race):
@@ -139,4 +147,11 @@ def test_competing_suspensions_change_the_membership_once(essos, make_user, race
     audit = AuditEvent.objects.get()
     change = MembershipChange.objects.get()
     assert (change.previous_active, change.is_active) == (True, False)
-    assert audit.actor_id == change.actor_id
+    winner = admins[0] if suspended is responses[0] else admins[1]
+    assert audit.actor_id == change.actor_id == winner.pk
+    assert (audit.action, audit.object_id, audit.country_id) == (
+        "membership.suspended",
+        membership.pk,
+        essos.pk,
+    )
+    assert change.membership_id == membership.pk

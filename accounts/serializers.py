@@ -1,6 +1,7 @@
 from django.db import transaction
 from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import (
     TokenBlacklistSerializer as BaseTokenBlacklistSerializer,
 )
@@ -80,9 +81,12 @@ class SpendOnceMixin:
         # Verify the signature, expiry and blacklist before locking anything.
         token = self.token_class(attrs["refresh"])
         with transaction.atomic():
-            OutstandingToken.objects.select_for_update().filter(
-                jti=token[api_settings.JTI_CLAIM]
-            ).first()
+            try:
+                OutstandingToken.objects.select_for_update().values_list(
+                    "pk", flat=True
+                ).get(jti=token[api_settings.JTI_CLAIM])
+            except OutstandingToken.DoesNotExist as error:
+                raise TokenError("Refresh token is not outstanding.") from error
             return super().validate(attrs)
 
 

@@ -97,6 +97,23 @@ def test_inactive_and_removed_accounts_cannot_refresh(api_client, make_user):
     assert not BlacklistedToken.objects.exists()
 
 
+@pytest.mark.parametrize("use", [refresh, revoke], ids=["refresh", "sign-out"])
+def test_a_refresh_token_without_an_outstanding_row_is_refused(
+    api_client, make_user, use
+):
+    user = make_user("officer")
+    token = obtain(api_client, user.username).data["refresh"]
+    OutstandingToken.objects.get(jti=RefreshToken(token)["jti"]).delete()
+
+    response = use(api_client, token)
+
+    assert response.status_code == 401
+    assert response["WWW-Authenticate"].startswith("Bearer ")
+    assert response.data["error"]["code"] == "token_not_valid"
+    assert not OutstandingToken.objects.exists()
+    assert not BlacklistedToken.objects.exists()
+
+
 def test_existing_and_refreshed_tokens_lose_a_revoked_membership(
     api_client, make_country, make_user
 ):
