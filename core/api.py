@@ -1,0 +1,48 @@
+from rest_framework import exceptions
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
+from rest_framework.views import exception_handler
+from rest_framework_simplejwt.views import TokenObtainPairView
+
+ERROR_MESSAGES = {
+    400: ("bad_request", "The request could not be parsed."),
+    401: ("authentication_failed", "Valid authentication credentials are required."),
+    403: ("permission_denied", "You do not have permission to perform this action."),
+    404: ("not_found", "Not found."),
+    405: ("method_not_allowed", "This method is not allowed."),
+    406: ("not_acceptable", "The requested response format is unavailable."),
+    415: ("unsupported_media_type", "The request content type is unsupported."),
+    429: ("throttled", "Request limit reached. Try again after the indicated wait."),
+}
+
+
+def api_exception_handler(exc, context):
+    response = exception_handler(exc, context)
+    if response is None:
+        return None
+
+    if isinstance(exc, exceptions.ValidationError):
+        error = {
+            "code": "validation_error",
+            "message": "The request contains invalid data.",
+            "details": response.data,
+        }
+    else:
+        code, message = ERROR_MESSAGES.get(
+            response.status_code,
+            ("request_error", "The request could not be completed."),
+        )
+        error = {"code": code, "message": message}
+    response.data = {"error": error}
+    return response
+
+
+class TokenObtainRateThrottle(AnonRateThrottle):
+    scope = "auth"
+
+
+class RecordWriteRateThrottle(UserRateThrottle):
+    scope = "records_write"
+
+
+class TokenObtainView(TokenObtainPairView):
+    throttle_classes = [AnonRateThrottle, TokenObtainRateThrottle]

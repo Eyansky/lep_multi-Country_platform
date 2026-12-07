@@ -1,8 +1,13 @@
+from datetime import timedelta
+
+import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
-from accounts.models import CountryMembership
+from accounts.models import CountryMembership, User
+from core.api import api_exception_handler
 from countries.models import Country, CountryConfig
 
 
@@ -67,3 +72,82 @@ class SessionLoginTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("_auth_user_id", self.client.session)
+
+
+@pytest.mark.django_db
+def test_valid_credentials_issue_access_and_refresh_tokens(api_client):
+    user = User.objects.create_user("officer", password="example-password")
+    response = api_client.post(
+        reverse("api_v1:token-obtain"),
+        {"username": user.username, "password": "example-password"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    access = AccessToken(response.data["access"])
+    refresh = RefreshToken(response.data["refresh"])
+    assert access["user_id"] == refresh["user_id"] == str(user.pk)
+    assert access["exp"] - access["iat"] == timedelta(minutes=10).total_seconds()
+    assert refresh["exp"] - refresh["iat"] == timedelta(days=1).total_seconds()
+
+
+@pytest.mark.django_db
+def test_token_denials_do_not_reveal_account_state(api_client):
+    User.objects.create_user("active", password="example-password")
+    User.objects.create_user("disabled", password="example-password", is_active=False)
+    url = reverse("api_v1:token-obtain")
+    responses = [
+        api_client.post(url, {"username": name, "password": password}, format="json")
+        for name, password in (
+            ("active", "incorrect-password"),
+            ("disabled", "example-password"),
+            ("unknown", "example-password"),
+        )
+    ]
+
+    for response in responses:
+        assert response.status_code == 401
+        assert response["WWW-Authenticate"].startswith("Bearer ")
+        assert response.data == responses[0].data
+        assert response.data["error"]["code"] == "authentication_failed"
+
+
+@pytest.mark.django_db
+def test_token_budget_counts_invalid_attempts_by_peer_ip(api_client):
+    url = reverse("api_v1:token-obtain")
+    payload = {"username": "unknown", "password": "example-password"}
+    for attempt in range(5):
+        response = api_client.post(
+            url, payload, format="json", HTTP_X_FORWARDED_FOR=f"192.0.2.{attempt + 1}"
+        )
+        assert response.status_code == 401
+
+    response = api_client.post(url, payload, format="json")
+    assert response.status_code == 429
+    assert response.data["error"]["code"] == "throttled"
+    assert int(response["Retry-After"]) > 0
+    assert (
+        api_client.post(
+            url, payload, format="json", REMOTE_ADDR="192.0.2.22"
+        ).status_code
+        == 401
+    )
+
+
+def test_token_request_errors_use_the_api_envelope(api_client):
+    url = reverse("api_v1:token-obtain")
+    missing = api_client.post(url, {}, format="json")
+    malformed = api_client.post(url, "{", content_type="application/json")
+    method = api_client.get(url)
+
+    assert missing.status_code == malformed.status_code == 400
+    assert missing.data["error"]["code"] == "validation_error"
+    assert set(missing.data["error"]["details"]) == {"username", "password"}
+    assert malformed.data["error"]["code"] == "bad_request"
+    assert method.status_code == 405
+    assert method.data["error"]["code"] == "method_not_allowed"
+    assert "POST" in method["Allow"]
+
+
+def test_unexpected_errors_are_left_to_django():
+    assert api_exception_handler(RuntimeError("internal"), {}) is None
