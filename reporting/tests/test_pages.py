@@ -146,6 +146,8 @@ def test_country_dashboard_shows_totals_breakdowns_and_window(
         '<dd class="small text-body-secondary">31 Jan – 1 Mar 2026, UTC</dd>',
         html=True,
     )
+    for column in ("Program", "District"):
+        assertContains(response, f'<th scope="col">{column}</th>', html=True)
     for expected in (
         row("Education", 0, 0, 0),
         row("Food Assistance", 5, 4, 1),
@@ -155,6 +157,43 @@ def test_country_dashboard_shows_totals_breakdowns_and_window(
         assertContains(response, expected, html=True)
     # A non-staff member has no admin entry point.
     assertNotContains(response, "Work in Django admin")
+
+
+def test_country_dashboard_states_its_time_in_the_country_zone(
+    client, make_country, make_user
+):
+    # At 10:30 UTC on 1 March it is already 2 March, 00:30 in Kiritimati
+    # (UTC+14), while the server zone (Africa/Kigali) shows 12:30 on 1 March.
+    kiritimati = make_country("KIR", "Kiritimati", timezone="Pacific/Kiritimati")
+    client.force_login(make_user("headquarters", hq=True))
+
+    with mock.patch(
+        "django.utils.timezone.now",
+        return_value=datetime(2026, 3, 1, 10, 30, tzinfo=UTC),
+    ):
+        response = client.get(page_url(kiritimati))
+
+    assertContains(response, "1 Feb – 2 Mar 2026, Pacific/Kiritimati")
+    assertContains(
+        response,
+        '<time datetime="2026-03-02T00:30:00+14:00">2 Mar 2026, 00:30 +14</time>',
+        html=True,
+    )
+    assertNotContains(response, "CAT")
+
+
+def test_dashboard_pages_are_never_cached_and_only_read(client, countries, make_user):
+    westeros, *_ = countries
+    client.force_login(make_user("headquarters", hq=True))
+    for url in (DASHBOARD, page_url(westeros)):
+        for method in (client.get, client.head):
+            response = method(url)
+            assert response.status_code == 200, (method, url)
+            cache_control = response["Cache-Control"]
+            assert "no-store" in cache_control and "private" in cache_control
+        response = client.post(url)
+        assert response.status_code == 405
+        assert response["Allow"] == "GET, HEAD"
 
 
 def test_a_country_without_records_shows_zeros(client, countries, make_user):

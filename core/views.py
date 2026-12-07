@@ -5,6 +5,8 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_safe
 
 from countries.policy import is_hq, writable_countries
 from records.models import BeneficiaryRecord
@@ -18,7 +20,10 @@ from reporting.services import (
 )
 
 
+# Tenant figures must not stay in browser or proxy caches after sign-out.
 @login_required
+@never_cache
+@require_safe
 def dashboard(request):
     context = {"metrics": METRICS, "definitions": HEADLINE_METRICS}
     if is_hq(request.user):
@@ -30,6 +35,8 @@ def dashboard(request):
 
 
 @login_required
+@never_cache
+@require_safe
 def country_dashboard(request, pk):
     report = country_report(request.user, pk)
     return render(
@@ -38,8 +45,8 @@ def country_dashboard(request, pk):
         {
             "report": report,
             "breakdowns": (
-                ("By program", report.by_program),
-                ("By district", report.by_district),
+                ("By program", "Program", report.by_program),
+                ("By district", "District", report.by_district),
             ),
             "metrics": METRICS,
             "definitions": METRIC_DEFINITIONS,
