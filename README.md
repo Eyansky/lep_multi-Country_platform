@@ -1,44 +1,92 @@
 # LEP Multi-Country Platform
 
-[![CI](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml)
-[![Coverage](docs/coverage.svg)](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml)
+[![Develop CI](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml?query=branch%3Adevelop)
+[![Test coverage](docs/coverage.svg)](#tests-and-coverage)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#1-requirements)
+[![Django 5.2](https://img.shields.io/badge/Django-5.2-092E20?logo=django&logoColor=white)](requirements.txt)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](compose.yaml)
 
-A Django prototype that lets Let's End Poverty (LEP) headquarters oversee operations in Westeros, Essos and Ulthos while each country works independently. Countries share one PostgreSQL schema, and every request is scoped to the countries its user may see. Each country has its own registration rules, defined in configuration rather than code. The central dashboard counts live records across all countries. The browser dashboards, Django admin and a versioned JSON API all use the same access policy and domain operations.
+A Django prototype for Let's End Poverty (LEP). Headquarters sees live beneficiary figures across Westeros, Essos and Ulthos, while country teams register and review beneficiaries under their own rules. Django admin, the dashboards and the REST API share one country-access policy. PostgreSQL stores tenant-owned records in a shared schema and Redis shares API request-limit counters across processes.
 
-Built from the assessment's Django starter. The [documentation](#7-documentation) covers the architecture, database, API and technical decisions. The [five-minute demonstration](#8-five-minute-demonstration) walks through the main behaviour from the seeded demo.
+[Quick start](#2-run-locally) · [Browser walkthrough](#review-in-the-browser) · [Swagger](#review-in-swagger) · [Tests](#tests-and-coverage) · [Architecture and docs](#7-documentation) · [Known limits](#11-limitations-and-deferred-work)
 
 ## 1. Requirements
 
-- Python 3.12
-- pip
-- Docker with Compose, for PostgreSQL 16 and Redis 7. Without `DATABASE_URL`, the app falls back to a local SQLite file for a quick look.
+- Python 3.12 with `venv` and `pip`
+- Docker with the Compose plugin for PostgreSQL 16 and Redis 7
+- A browser for the dashboard and Swagger UI. The command-line demo also uses a POSIX shell and `curl`.
 
 Runtime versions are pinned in `requirements.txt`, including Django 5.2.20, Django REST Framework 3.17.2, Simple JWT, drf-spectacular, its Swagger UI assets, psycopg, the Redis client and Gunicorn. Test tooling is pinned in `requirements-dev.txt`.
 
 ## 2. Run locally
 
+Run these commands from the repository root. If you are reviewing the release before it is merged, check out the pull request's source branch, `develop`.
+
+> [!IMPORTANT]
+> Start with a fresh database. This implementation introduces the custom `accounts.User` model in its initial migrations. A database initialized with the starter's default user model cannot be upgraded in place with `migrate`. Keep any starter data and rehearse its export and import into a fresh database before replacing that installation.
+
+### macOS and Linux
+
 ```bash
 python3.12 -m venv .venv
-
-# Windows
-.venv\Scripts\activate
-
-# macOS/Linux
 source .venv/bin/activate
-
-pip install -r requirements-dev.txt
-cp .env.example .env              # edit values if needed
-docker compose up -d --wait db redis  # PostgreSQL 16 on :55432, Redis 7 on :56379
-python manage.py migrate
-python manage.py createsuperuser
-python manage.py runserver
+python -m pip install -r requirements-dev.txt
+[ -f .env ] || cp .env.example .env
+docker compose up -d --wait db redis
+python manage.py migrate --noinput
+python manage.py createsuperuser --username demo_operator --email operator@example.test
+python manage.py seed_demo --operator demo_operator
+python manage.py runserver 127.0.0.1:8000
 ```
 
-Open http://127.0.0.1:8000/
+### Windows PowerShell
 
-Sign in to see the dashboard for your role. The Django admin is at http://127.0.0.1:8000/admin/. Use the superuser account you created to provision countries and users.
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+docker compose up -d --wait db redis
+.\.venv\Scripts\python.exe manage.py migrate --noinput
+.\.venv\Scripts\python.exe manage.py createsuperuser --username demo_operator --email operator@example.test
+.\.venv\Scripts\python.exe manage.py seed_demo --operator demo_operator
+.\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
+```
 
-For a quick look without Docker, remove or comment out `DATABASE_URL` and `REDIS_URL` in `.env`. Django then uses `db.sqlite3` and keeps request-limit counters in process memory.
+Choose a password for `demo_operator` when prompted. `seed_demo` prints the generated password when it creates the demo accounts. To choose a shared demo password, set `DEMO_PASSWORD` in `.env` before the first seed. If you already have a local superuser in this project, use that username for `--operator`.
+
+| Open | Use it to |
+|---|---|
+| [Dashboard](http://127.0.0.1:8000/) | Sign in as `lep_admin` for HQ totals or as a country user for assigned countries and actions. |
+| [Django admin](http://127.0.0.1:8000/admin/) | Provision countries and accounts as `demo_operator`, or use a country role for registration, review and officer management. |
+| [Swagger UI](http://127.0.0.1:8000/api/v1/docs/) · [OpenAPI schema](http://127.0.0.1:8000/api/v1/schema/) | Authenticate with a demo account and execute requests from the API contract. |
+| [Health](http://127.0.0.1:8000/health/) | Verify that Django is responding. |
+
+### Review in the browser
+
+1. Sign in as `lep_admin`. Confirm the three country rows and the HQ totals of **300 registrations, 290 active beneficiaries and 10 pending reviews** on a fresh seed.
+2. In another browser profile, sign in as `westeros_officer`. Confirm that the dashboard lists Westeros. Open **Westeros → Register a beneficiary** and use a unique reference to create an **Active** record.
+3. As `essos_officer`, register a beneficiary in Essos. The record starts **Pending**. Switch to `essos_admin`, open **Essos → Review pending records**, select the record and choose **Approve selected pending records**. Reload the HQ dashboard to see the change.
+4. As `ulthos_officer`, open the registration form. Try submitting without a verification reference, then supply one to complete the registration.
+
+For the complete seeded account list, live role changes, and expected API responses, see [Demo accounts](#seed-the-operational-demo), [Role changes](#walk-through-role-changes-with-one-session), and the [command-line demonstration](#8-five-minute-demonstration).
+
+### Review in Swagger
+
+1. Open [Swagger UI](http://127.0.0.1:8000/api/v1/docs/). Under **auth**, run **Obtain a token pair** (`POST /api/v1/auth/token/`) with the `lep_admin` credentials.
+2. Copy the response's `access` value into the **jwtAuth** field in the **Authorize** dialog. Execute `GET /api/v1/dashboard/` and compare it with the browser dashboard. Execute `GET /api/v1/countries/` to get country IDs.
+3. Obtain a token for `westeros_officer` and replace the authorization. The country list shows Westeros, the HQ dashboard returns `403`, and requesting the known Essos ID returns `404`.
+
+Refresh tokens, write examples and request limits are documented in the [API reference](docs/API.md).
+
+### Troubleshooting
+
+- **Database or Redis connection errors.** Run `docker compose ps` and `docker compose logs db redis`. The default host ports are `55432` and `56379`. If you change them, update the URLs in `.env` and the Compose port mappings together.
+- **No countries or demo users.** Run `seed_demo` after `migrate`. Keep `DJANGO_DEBUG=True` for the local demo. Seeding again preserves existing passwords and record reviews.
+- **Swagger returns 404.** Check that `DJANGO_DEBUG=True` and `API_DOCS_ENABLED=True` in the environment that started Django.
+- **Swagger returns 429.** Wait for the response's `Retry-After` interval. Token issue, refresh and revocation share one budget of five requests per minute per client IP.
+- **Quick look with SQLite.** Clear `DATABASE_URL` and `REDIS_URL` from both your shell and `.env`, skip the Compose step, and run the remaining commands against a fresh `db.sqlite3`. Use PostgreSQL and Redis to verify database constraints, concurrent writes and shared request limits.
+
+Stop the Django server with Ctrl+C. Run `docker compose stop db redis` to stop the backing services and keep the local data.
 
 ### Environment variables
 
@@ -90,16 +138,16 @@ CI runs the same sequence with production values and checks the health probe and
 - **Request limits.** Set `REDIS_URL` so every process shares one set of counters. Add coarse per-IP limits at the load balancer or CDN; they also cover the browser login forms, which the API budgets do not.
 - **Request size.** The application advertises no body-size limit. Django's upload limit does not cover the API's streamed JSON parsing, so set the limit at the proxy (for example `client_max_body_size` in nginx).
 - **API documentation.** Swagger UI and the schema return `404` whenever debug is off. They are served only in local development with `API_DOCS_ENABLED=True`, and Swagger forgets the bearer token on reload.
-- **Health check.** `/health/` stays reachable over plain HTTP for load balancer probes. It returns `{"status": "ok"}` and no data.
+- **Health check.** `/health/` stays reachable over plain HTTP and reports process liveness. Track PostgreSQL and Redis readiness separately when deploying.
 - **Logs.** Unexpected API errors are logged to the process output with the exception type, route pattern, view and user ID. Credentials, request bodies, query strings and exception messages are left out.
 - **HSTS preload.** HSTS preloading is not enabled, and the related deployment warning is silenced. Opting in commits the domain to browser preload lists.
 
 ### Tests and coverage
 
-Run the same command that CI runs:
+Run the same test script as CI in a POSIX shell with the virtual environment active. On Windows, use Git Bash and activate the environment with `source .venv/Scripts/activate`. Use an unused Redis database for the shared-counter test.
 
 ```bash
-scripts/test
+TEST_REDIS_URL=redis://127.0.0.1:56379/15 scripts/test
 ```
 
 It runs the pytest suite under coverage.py with branch measurement and prints any missing lines and branches. It fails if total statement and branch coverage of first-party Python drops below **100%**, or if the committed badge (`docs/coverage.svg`) no longer matches the measured total. After a change in coverage, regenerate the badge with `python scripts/badge.py` and commit it. The test header shows which database backend the suite used. With `DATABASE_URL` set, that's PostgreSQL.
@@ -258,6 +306,14 @@ Requests are rate limited per client IP and per account, with stricter budgets f
 
 The reflection answers cover [deployment and maintenance](docs/TECHNICAL_DECISIONS.md#1-how-would-you-deploy-and-maintain-this-application-across-westeros-essos-and-ulthos), [a substantially different workflow](docs/TECHNICAL_DECISIONS.md#2-how-would-you-accommodate-a-country-introducing-a-substantially-different-operational-workflow), [the largest risks](docs/TECHNICAL_DECISIONS.md#3-what-are-the-biggest-architectural-or-technical-risks-in-your-implementation) and [another week of work](docs/TECHNICAL_DECISIONS.md#4-if-you-had-another-week-to-work-on-this-solution-what-would-you-improve-and-why).
 
+| Directory | Responsibility |
+|---|---|
+| `accounts/` | Users, roles, country assignments and token lifecycle |
+| `countries/` | Country configuration, workflow rules and tenant access policy |
+| `records/` | Beneficiary registration, review and audit history |
+| `reporting/` | Country reports and HQ aggregation |
+| `core/` and `ve_platform/` | Browser and API infrastructure, project settings and routes |
+
 ## 8. Five-minute demonstration
 
 Start from a fresh seed: run section 2's setup and [Seed the operational demo](#seed-the-operational-demo), then start the server. Look up IDs in the live database, as the commands below do, instead of assuming them. Run the commands from the project root with the virtual environment active.
@@ -355,10 +411,15 @@ The project name (`ve_platform`), browser login and logout, the health check and
 
 ## 11. Limitations and deferred work
 
-The prototype is not production-ready, as the brief expects. Known limits:
+This submission is an assessment prototype. The following limits matter when reviewing it or planning a deployment.
 
 - **Database guarantees need PostgreSQL.** On SQLite, district and program ownership and the country immutability triggers are enforced by the application only. Concurrency evidence comes from PostgreSQL.
-- **No application container.** Compose runs only PostgreSQL and Redis. A shared environment needs Gunicorn behind a TLS proxy that serves `staticfiles/`, as described in [Production settings](#production-settings).
+- **Deployment.** Compose runs PostgreSQL and Redis. A shared environment needs Gunicorn behind a TLS proxy that serves `staticfiles/`, as described in [Production settings](#production-settings).
 - **Access tokens live until they expire.** Signing out revokes the refresh token. An access token stays valid for at most ten minutes, while account and membership changes still apply on its next request.
 - **Request limits are approximate and need Redis across processes.** Concurrent requests can overshoot a budget slightly, and the browser sign-in forms rely on edge limits.
-- **Not built, with designs recorded:** machine identities and mutual TLS for country systems, aggregate snapshots from in-country deployments, a dashboard cache, audit immutability in the database, row-level security, a second workflow class and record corrections. See [Designs not built](docs/TECHNICAL_DECISIONS.md#designs-not-built).
+- **Record review UI.** The note field on the individual record page can clip at desktop widths. Use the bulk rejection action for a visible note field and a confirmation step. Approval is also available through the bulk action.
+- **Deferred work.** Machine identities and mutual TLS for country systems, aggregate snapshots from in-country deployments, a dashboard cache, audit immutability in the database, row-level security, a second workflow class and record corrections. See [Designs not built](docs/TECHNICAL_DECISIONS.md#designs-not-built).
+
+## 12. AI assistance
+
+AI assisted with initial drafts of the countries and records API, including authentication-facing API code, error responses, throttling, pagination, schema and serializers, related tests, and the API reference. AI also assisted with the final repository review, including the local browser and Swagger checks, and with this README update. The API work was checked with lint, migrations, OpenAPI validation, the PostgreSQL test suite and live requests using seeded data.
