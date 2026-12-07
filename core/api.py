@@ -1,3 +1,5 @@
+import logging
+import traceback
 from contextlib import contextmanager
 
 from django.conf import settings
@@ -6,6 +8,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import exceptions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission
+from rest_framework.response import Response
 from rest_framework.settings import api_settings
 from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 from rest_framework.views import exception_handler
@@ -23,6 +26,7 @@ STATUS_ERROR_CODES = {
     409: "conflict",
     415: "unsupported_media_type",
     429: "throttled",
+    500: "server_error",
 }
 
 # Each public code has one fixed message, so internal detail text never leaks.
@@ -41,8 +45,15 @@ ERROR_MESSAGES = {
     "unsupported_media_type": "The request content type is unsupported.",
     "throttled": "Request limit reached. Try again after the indicated wait.",
     "request_error": "The request could not be completed.",
+    "server_error": "The server could not complete the request.",
 }
 ERROR_CODES = tuple(ERROR_MESSAGES)
+
+logger = logging.getLogger(__name__)
+
+
+def error_body(code):
+    return {"error": {"code": code, "message": ERROR_MESSAGES[code]}}
 
 
 def _error_code(exc, status_code):
@@ -61,16 +72,38 @@ def _error_code(exc, status_code):
     return STATUS_ERROR_CODES.get(status_code, "request_error")
 
 
+def log_unexpected_error(exc, request, view):
+    """Log where an unexpected error happened, without request data.
+
+    The exception's message is left out: database errors quote the values
+    involved, such as beneficiary references. The URL route pattern stands
+    in for the path and query string, and no headers or body are logged.
+    """
+    match = getattr(request, "resolver_match", None)
+    # The user authenticated for this request, if authentication ran.
+    user = getattr(request, "_user", None)
+    logger.error(
+        "Unexpected %s on %s %s (view %s, user %s)\n%s",
+        type(exc).__qualname__,
+        getattr(request, "method", "-"),
+        match.route if match else "-",
+        type(view).__qualname__ if view else "-",
+        getattr(user, "pk", None),
+        "".join(traceback.format_tb(exc.__traceback__)).rstrip(),
+    )
+
+
 def api_exception_handler(exc, context):
     response = exception_handler(exc, context)
     if response is None:
-        return None
+        log_unexpected_error(exc, context.get("request"), context.get("view"))
+        return Response(error_body("server_error"), status=500)
 
     code = _error_code(exc, response.status_code)
-    error = {"code": code, "message": ERROR_MESSAGES[code]}
+    body = error_body(code)
     if code == "validation_error":
-        error["details"] = response.data
-    response.data = {"error": error}
+        body["error"]["details"] = response.data
+    response.data = body
     return response
 
 

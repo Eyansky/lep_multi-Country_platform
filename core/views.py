@@ -5,9 +5,12 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
+from django.views import defaults
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
+from core.api import error_body
+from core.middleware import API_PATH_PREFIX
 from countries.policy import is_hq, writable_countries
 from records.models import BeneficiaryRecord
 from reporting.services import (
@@ -88,3 +91,17 @@ def admin_links(user, country):
 
 def health(request):
     return JsonResponse({"status": "ok"})
+
+
+def page_not_found(request, exception):
+    """Unknown API paths answer in the API's error format."""
+    if request.path.startswith(API_PATH_PREFIX):
+        return JsonResponse(error_body("not_found"), status=404)
+    return defaults.page_not_found(request, exception)
+
+
+def server_error(request):
+    """Errors outside the API views still answer API clients neutrally."""
+    if request.path.startswith(API_PATH_PREFIX):
+        return JsonResponse(error_body("server_error"), status=500)
+    return defaults.server_error(request)
