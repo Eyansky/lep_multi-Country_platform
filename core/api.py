@@ -138,8 +138,9 @@ def domain_errors():
 class AuthRateThrottle(SimpleRateThrottle):
     """One budget per client IP, shared by every token route.
 
-    Unlike the anonymous throttle it also counts requests that carry
-    credentials, so a bearer header cannot step around the budget.
+    It keys on the client IP whatever the authentication state, so the
+    budget does not depend on the token views having no authentication
+    classes, as the anonymous throttle's would.
     """
 
     scope = "auth"
