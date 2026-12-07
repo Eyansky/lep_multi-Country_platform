@@ -1,40 +1,37 @@
 {% extends "core/base.html" %}
-{% block title %}Dashboard | VE Operations{% endblock %}
+{% block title %}Country access | VE Operations{% endblock %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-start mb-4">
-  <div>
-    <h1 class="h3 mb-1">Central dashboard</h1>
-    <p class="text-muted mb-0">Illustrative starter data, replace with persisted operational data.</p>
-  </div>
-  <span class="badge text-bg-secondary">Starter UI</span>
-</div>
-
-<div class="alert alert-info">
-  <strong>Assessment task:</strong> Implement country-aware access, real dashboard aggregation,
-  APIs, and the underlying database design. This page is intentionally basic.
-</div>
-
+<h1 class="h3 mb-4">Country access</h1>
+{% if countries %}
 <div class="row g-3">
   {% for country in countries %}
   <div class="col-md-4">
     <div class="card h-100">
       <div class="card-body">
         <h2 class="h5">{{ country.name }}</h2>
-        <div class="display-6">{{ country.beneficiaries }}</div>
-        <div class="text-muted small">Illustrative beneficiaries</div>
+        <p class="mb-0">
+          {% if country.viewer_role == "hq" %}
+            LEP administrator (read only)
+          {% elif country.viewer_role == "country_admin" %}
+            Country administrator
+          {% else %}
+            Country officer
+          {% endif %}
+        </p>
       </div>
     </div>
   </div>
   {% endfor %}
 </div>
-
-<div class="card mt-4">
+{% else %}
+<div class="card">
   <div class="card-body">
-    <h2 class="h5">Implementation space</h2>
-    <p class="text-muted mb-0">
-      Add the country and record management workflows you consider necessary.
-      The assessment is evaluated on engineering quality, not visual styling.
-    </p>
+    <h2 class="h5">No country assigned</h2>
+    <p class="mb-0">Contact your platform operator to request access.</p>
   </div>
 </div>
+{% endif %}
+{% if request.user.is_staff %}
+<a class="btn btn-outline-primary mt-4" href="{% url 'admin:index' %}">Open Django admin</a>
+{% endif %}
 {% endblock %}

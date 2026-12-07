@@ -1,0 +1,284 @@
+from io import StringIO
+
+from django.contrib.auth.models import AnonymousUser, Group, Permission
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.db import connection
+from django.test import TestCase
+from django.urls import reverse
+
+from accounts.models import CountryMembership, User
+
+from .apps import HQ_GROUP, HQ_PERMISSION_CODENAME
+from .models import Country, CountryConfig
+from .policy import (
+    active_memberships,
+    countries_with_roles,
+    directory_memberships,
+    scope_country_rows,
+    visible_countries,
+    writable_countries,
+)
+from .services import save_config, save_country
+from .workflows import DEFAULT_WORKFLOW
+
+Role = CountryMembership.Role
+
+
+class CountryPolicyTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.officer = User.objects.create_user("officer", is_staff=True)
+        cls.hq = User.objects.create_user("hq", is_staff=True)
+        cls.hq.groups.add(Group.objects.get(name=HQ_GROUP))
+        cls.no_role = User.objects.create_user("staff", is_staff=True)
+        cls.inactive_user = User.objects.create_user(
+            "inactive", is_staff=True, is_active=False
+        )
+        cls.inactive_user.groups.add(Group.objects.get(name=HQ_GROUP))
+
+        for name, code, active in (
+            ("Westeros", "WES", True),
+            ("Essos", "ESS", True),
+            ("Ulthos", "ULT", True),
+            ("Disabled", "DIS", False),
+            ("Missing", "MIS", True),
+            ("Invalid", "INV", True),
+        ):
+            country = Country.objects.create(name=name, code=code, is_active=active)
+            if code != "MIS":
+                CountryConfig.objects.create(country=country)
+            if code == "INV":
+                CountryConfig.objects.filter(country=country).update(
+                    workflow="unregistered"
+                )
+            setattr(cls, code.lower(), country)
+
+        for country, role, active in (
+            (cls.wes, Role.OFFICER, True),
+            (cls.ess, Role.ADMIN, True),
+            (cls.ult, Role.ADMIN, False),
+            (cls.dis, Role.ADMIN, True),
+            (cls.mis, Role.ADMIN, True),
+            (cls.inv, Role.ADMIN, True),
+        ):
+            CountryMembership.objects.create(
+                user=cls.officer, country=country, role=role, is_active=active
+            )
+        CountryMembership.objects.create(user=cls.hq, country=cls.wes, role=Role.ADMIN)
+        CountryMembership.objects.create(
+            user=cls.inactive_user, country=cls.ess, role=Role.ADMIN
+        )
+
+    def test_mixed_roles_and_directory_are_scoped_by_membership_row(self):
+        self.assertCountEqual(visible_countries(self.officer), [self.wes, self.ess])
+        self.assertCountEqual(writable_countries(self.officer), [self.wes, self.ess])
+        self.assertQuerySetEqual(
+            writable_countries(self.officer, administrator=True), [self.ess]
+        )
+        self.assertCountEqual(
+            directory_memberships(self.officer).values_list("user_id", "country_id"),
+            [(self.officer.pk, self.ess.pk), (self.inactive_user.pk, self.ess.pk)],
+        )
+        records = scope_country_rows(
+            self.officer, CountryMembership.objects.filter(user=self.officer)
+        )
+        self.assertCountEqual(
+            records.values_list("country_id", flat=True), [self.wes.pk, self.ess.pk]
+        )
+        self.assertEqual(
+            dict(countries_with_roles(self.officer).values_list("name", "viewer_role")),
+            {"Westeros": Role.OFFICER, "Essos": Role.ADMIN},
+        )
+
+    def test_hq_is_read_only_even_with_local_membership(self):
+        self.assertCountEqual(
+            visible_countries(self.hq), [self.wes, self.ess, self.ult]
+        )
+        self.assertFalse(writable_countries(self.hq).exists())
+        self.assertFalse(writable_countries(self.hq, administrator=True).exists())
+        self.assertCountEqual(
+            set(directory_memberships(self.hq).values_list("country_id", flat=True)),
+            [self.wes.pk, self.ess.pk, self.ult.pk],
+        )
+        self.assertEqual(
+            set(countries_with_roles(self.hq).values_list("viewer_role", flat=True)),
+            {"hq"},
+        )
+
+    def test_staff_status_anonymous_and_inactive_users_grant_no_authority(self):
+        for user in (self.no_role, AnonymousUser(), self.inactive_user):
+            with self.subTest(user=user):
+                self.assertFalse(active_memberships(user).exists())
+                self.assertFalse(visible_countries(user).exists())
+                self.assertFalse(writable_countries(user).exists())
+                self.assertFalse(directory_memberships(user).exists())
+
+    def test_scope_reflects_revocation(self):
+        self.assertIn(self.ess, visible_countries(self.officer))
+        CountryMembership.objects.filter(user=self.officer, country=self.ess).update(
+            is_active=False
+        )
+        self.assertQuerySetEqual(visible_countries(self.officer), [self.wes])
+        self.assertFalse(directory_memberships(self.officer).exists())
+
+
+class CountryProvisioningTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.operator = User.objects.create_superuser("operator")
+        cls.officer = User.objects.create_user("officer", is_staff=True)
+
+    def save_country(self, actor, country, *, workflow=DEFAULT_WORKFLOW):
+        return save_country(
+            actor=actor,
+            country=country,
+            workflow=workflow,
+            requires_approval=True,
+            requires_verification_reference=True,
+        )
+
+    def test_fourth_country_can_be_provisioned_from_data(self):
+        for code in ("WES", "ESS", "ULT", "SUM"):
+            country = self.save_country(
+                self.operator,
+                Country(
+                    name=code,
+                    code=code,
+                    timezone="Africa/Nairobi",
+                    currency="KES",
+                    is_active=True,
+                ),
+            )
+        self.assertEqual(Country.objects.count(), 4)
+        self.assertEqual(str(country.config), "SUM")
+        self.assertEqual(country.config.workflow, DEFAULT_WORKFLOW)
+        self.assertTrue(country.config.requires_approval)
+        self.assertTrue(country.config.requires_verification_reference)
+        CountryMembership.objects.create(
+            user=self.officer, country=country, role=Role.OFFICER
+        )
+        self.assertQuerySetEqual(visible_countries(self.officer), [country])
+
+    def test_invalid_configuration_rolls_back_country_creation(self):
+        with self.assertRaises(ValidationError):
+            self.save_country(
+                self.operator,
+                Country(name="Invalid", code="INV", is_active=True),
+                workflow="bad",
+            )
+        self.assertFalse(Country.objects.exists())
+        self.assertFalse(CountryConfig.objects.exists())
+
+    def test_timezone_code_and_currency_validation(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.save_country(
+                self.operator,
+                Country(
+                    name="Invalid", code="no", timezone="Not/A_Time_Zone", currency="12"
+                ),
+            )
+        self.assertEqual(
+            set(caught.exception.message_dict), {"code", "timezone", "currency"}
+        )
+        self.assertFalse(Country.objects.exists())
+
+    def test_staff_cannot_provision_or_update_config_without_operator_permission(self):
+        with self.assertRaises(PermissionDenied):
+            self.save_country(self.officer, Country(name="Westeros", code="WES"))
+        self.assertFalse(Country.objects.exists())
+        country = self.save_country(self.operator, Country(name="Westeros", code="WES"))
+        config = country.config
+        config.requires_approval = False
+        with self.assertRaises(PermissionDenied):
+            save_config(actor=self.officer, config=config)
+        self.assertTrue(CountryConfig.objects.get(country=country).requires_approval)
+
+    def test_operator_country_editor_provisions_and_validates_configuration(self):
+        self.client.force_login(self.operator)
+        data = {
+            "name": "Summer Isles",
+            "code": "SUM",
+            "timezone": "UTC",
+            "currency": "USD",
+            "is_active": "on",
+            "workflow": "bad",
+            "requires_approval": "on",
+        }
+        response = self.client.post(reverse("admin:countries_country_add"), data)
+        self.assertContains(response, "Select a valid choice")
+        self.assertFalse(Country.objects.exists())
+
+        data["workflow"] = DEFAULT_WORKFLOW
+        self.assertEqual(
+            self.client.post(reverse("admin:countries_country_add"), data).status_code,
+            302,
+        )
+        country = Country.objects.get()
+        self.assertTrue(country.config.requires_approval)
+        self.assertTrue(country.is_active)
+
+        country_url = reverse("admin:countries_country_change", args=[country.pk])
+        self.assertContains(self.client.get(country_url), "Standard workflow")
+        data.pop("is_active")
+        self.assertEqual(self.client.post(country_url, data).status_code, 302)
+        country.refresh_from_db()
+        self.assertFalse(country.is_active)
+        self.assertEqual(CountryConfig.objects.count(), 1)
+
+        config_url = reverse(
+            "admin:countries_countryconfig_change", args=[country.config.pk]
+        )
+        config_data = {
+            "workflow": DEFAULT_WORKFLOW,
+            "requires_verification_reference": "on",
+        }
+        self.assertEqual(self.client.post(config_url, config_data).status_code, 302)
+        country.config.refresh_from_db()
+        self.assertFalse(country.config.requires_approval)
+        self.assertTrue(country.config.requires_verification_reference)
+        self.assertEqual(
+            self.client.get(reverse("admin:countries_countryconfig_add")).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse(
+                    "admin:countries_countryconfig_delete", args=[country.config.pk]
+                )
+            ).status_code,
+            403,
+        )
+
+
+class HeadquartersSetupTests(TestCase):
+    def test_migrate_rerun_restores_hq_permission_without_duplication(self):
+        group = Group.objects.get(name=HQ_GROUP)
+        permission = Permission.objects.get(
+            codename=HQ_PERMISSION_CODENAME, content_type__app_label="countries"
+        )
+        self.assertIn(permission, group.permissions.all())
+        group.permissions.remove(permission)
+        for _ in range(2):
+            call_command(
+                "migrate",
+                database=connection.alias,
+                interactive=False,
+                stdout=StringIO(),
+            )
+        self.assertEqual(Group.objects.filter(name=HQ_GROUP).count(), 1)
+        self.assertQuerySetEqual(group.permissions.all(), [permission])
+
+    def test_signal_can_run_before_country_permission_exists(self):
+        from django.apps import apps
+
+        from .apps import setup_hq_group
+
+        Permission.objects.filter(
+            codename=HQ_PERMISSION_CODENAME, content_type__app_label="countries"
+        ).delete()
+        Group.objects.filter(name=HQ_GROUP).delete()
+        setup_hq_group(
+            apps.get_app_config("countries"), apps=apps, using=connection.alias
+        )
+        self.assertFalse(Group.objects.filter(name=HQ_GROUP).exists())

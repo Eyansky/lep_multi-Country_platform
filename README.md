@@ -36,7 +36,7 @@ python manage.py runserver
 
 Open http://127.0.0.1:8000/
 
-The starter includes a basic login page and a placeholder dashboard. Sign in using the superuser account you create. The Django admin is at http://127.0.0.1:8000/admin/.
+Sign in to see your country access. The Django admin is at http://127.0.0.1:8000/admin/. Use the superuser account you created to provision countries and users.
 
 For a quick look without Docker, remove or comment out `DATABASE_URL` in `.env`. Django then uses `db.sqlite3`.
 
@@ -56,6 +56,7 @@ Settings read their values from the process environment through small functions 
 | `DJANGO_SECRET_KEY` | development-only key | Signing key. Set a unique, secret value for any shared environment. |
 | `DJANGO_DEBUG` | `True` | `true/false`, `1/0`, `yes/no` or `on/off`. Any other value stops start-up with an error. |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated host names. Blank entries are ignored. |
+| `DEMO_PASSWORD` | generated on first demo setup | Optional password for the local `demo_user` account. The setup command preserves an existing password. |
 | `POSTGRES_PASSWORD` | none (required by Compose) | Password for the Compose PostgreSQL container. It must match the password in `DATABASE_URL`. |
 
 Further variables are documented here when the features that use them are implemented.
@@ -81,30 +82,43 @@ CI (`.github/workflows/ci.yml`) runs on every push and on every pull request int
 
 Coverage baseline: the unmodified starter (`bf66fa2`) measured 82% statement and branch coverage, excluding tests. The dashboard view, `asgi.py` and `wsgi.py` were never executed.
 
-## 3. What is already provided
+## 3. Country access and provisioning
 
-- Django project and app structure.
-- Basic Bootstrap layout and navigation.
-- Django authentication login/logout.
-- Placeholder dashboard with illustrative country cards.
-- A basic health-check page.
-- A small starter test.
-- SQLite configuration for quick local setup (now the fallback when `DATABASE_URL` is unset).
+Countries share a PostgreSQL schema. Each country assignment links one user to one country and gives that user a role there. An assignment is effective when the user, assignment and country are active and the country has a recognized workflow configuration.
 
-## 4. What you are expected to design and implement
+| Role | Django admin access |
+|---|---|
+| LEP administrator | Reads all active, configured countries and their memberships. HQ access takes precedence over local roles. |
+| Country administrator | Reads assigned countries and membership rows in countries they administer. |
+| Country officer | Reads assigned countries. |
+| Delegated platform operator | Provisions countries and ordinary accounts, changes ordinary account passwords, and edits country assignments. Can add or remove the read-only LEP Administrators group. Grant trusted staff the explicit `accounts.provision_platform` permission. |
+| Superuser | Has full provisioning access, including privileged accounts, the group editor, and direct grants. Use a local superuser for the walkthrough. |
 
-The following are intentionally **not implemented**:
+Django uses staff status to admit users to the admin site. The country policy determines which data they can see. A delegated operator can manage an account with no direct permissions, with either the dedicated HQ group or no group assignments. The HQ group is available to delegated operators when it grants only the country read permission. For a country outside your scope, the admin uses its standard object-not-found redirect. An operator can create a country and set its workflow and flags on the same form. The country is saved inactive until its configuration is saved, in the same transaction. Each country assignment change records the operator, the previous role and activity, and the resulting values.
 
-- Country / tenant data model and tenant isolation.
-- User-to-country assignments and role/permission model.
-- Operational records and country-specific configurations.
-- VE central dashboard data aggregation.
-- REST API endpoints and API documentation.
-- API authentication strategy beyond the starter's browser login.
-- Rate limiting, throttling, abuse prevention, and security hardening.
-- Production deployment architecture.
+### Walk through role changes with one session
 
-You may restructure or replace parts of the starter if you can explain why. Do not treat the existing project structure as a required architecture.
+After migrations, create a local superuser if you need one. Run the following with `DJANGO_DEBUG` enabled, substituting the superuser's username.
+
+```bash
+python manage.py seed_access_demo --operator <operator-username>
+```
+
+The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores Westeros-only officer access and preserves the password. If the account has a direct grant or belongs to an unexpected group, the command stops before changing its access. A superuser can review those grants in Django admin.
+
+Open **Admin → Users → demo_user** as the operator. In a separate browser profile, sign in to Django admin once as `demo_user`. Keep that session open. Save each change on the user form, then refresh **Assigned countries** and the site's **Country access** page in the second profile.
+
+| Step | Operator change | What the open `demo_user` session shows |
+|---|---|---|
+| Westeros officer | Use the starting assignment. | Westeros only, with the country officer role. |
+| Essos administrator | Clear **Active** for Westeros. Add an active Essos assignment with **Country administrator**. | Essos only. **Country memberships** is available for Essos. |
+| Mixed-country roles | Reactivate the Westeros officer assignment. Leave the Essos administrator assignment active. | Westeros as officer and Essos as administrator. **Country memberships** stays scoped to Essos. |
+| HQ reader | Add **LEP Administrators** in **Groups**. Leave both country assignments active. | Westeros, Essos and Ulthos as read-only HQ. **Country memberships** covers all three countries. |
+| No assignments | Remove **LEP Administrators** and clear **Active** for both assignments. | **Assigned countries** is empty. **Country access** says “No country assigned.” |
+
+## 4. Later implementation
+
+Operational records, registration and review actions, reporting and the REST API are scheduled for later phases.
 
 ## 5. Business context
 
@@ -118,7 +132,7 @@ For the assessment, use these illustrative figures only:
 | Essos | 85 |
 | Ulthos | 95 |
 
-These figures are placeholders for the UI, not persisted business data. Your implementation should decide how operational data is represented and retrieved.
+These assessment figures are reference values for the operational-record seed.
 
 Suggested initial operational record fields (you may justify changes):
 
@@ -128,14 +142,6 @@ Suggested initial operational record fields (you may justify changes):
 - Program
 - Status
 - Registration date
-
-Suggested user roles to consider:
-
-- LEP Administrator: authorized to view information across all countries.
-- Country Administrator: manages users and records for an assigned country.
-- Country Officer: accesses permitted records for their assigned country.
-
-You may propose a different role model if you document the reasoning.
 
 ## 6. API expectations
 
