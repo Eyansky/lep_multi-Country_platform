@@ -1,7 +1,7 @@
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
-from .access import is_operator
+from .access import is_operator, provisionable_accounts
 from .models import CountryMembership, MembershipChange, User
 
 
@@ -10,7 +10,10 @@ def set_membership(*, actor, user, country, role, is_active=True):
     """Set one assignment and record its change in the same transaction."""
     if not is_operator(actor):
         raise PermissionDenied
-    User.objects.select_for_update().get(pk=user.pk)
+    target = User.objects.filter(pk=user.pk)
+    target.select_for_update().get()
+    if not provisionable_accounts(target, actor).exists():
+        raise PermissionDenied
     membership = CountryMembership.objects.filter(user=user, country=country).first()
     if membership is None:
         membership = CountryMembership(user=user, country=country)

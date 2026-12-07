@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
 from django.contrib import admin
@@ -5,16 +7,32 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
-from django.test import Client, RequestFactory, TestCase
+from django.db import IntegrityError, connection, connections, transaction
+from django.test import (
+    Client,
+    RequestFactory,
+    TestCase,
+    TransactionTestCase,
+    skipUnlessDBFeature,
+)
 from django.urls import reverse
 
 from accounts.models import CountryMembership, MembershipChange, User
 from accounts.services import set_membership
-from countries.apps import HQ_GROUP
+from countries.apps import HQ_GROUP, HQ_PERMISSION_CODENAME
 from countries.models import Country, CountryConfig
 
 Role = CountryMembership.Role
+
+
+def delegated_operator():
+    user = User.objects.create_user("delegated", is_staff=True)
+    user.user_permissions.add(
+        Permission.objects.get(
+            codename="provision_platform", content_type__app_label="accounts"
+        )
+    )
+    return user
 
 
 class CustomUserModelTests(TestCase):
@@ -118,6 +136,17 @@ class MembershipOperationTests(TestCase):
         membership.refresh_from_db()
         self.assertEqual(membership.role, Role.OFFICER)
         self.assertEqual(MembershipChange.objects.count(), 1)
+
+    def test_delegated_membership_operation_rejects_a_privileged_target(self):
+        with self.assertRaises(PermissionDenied):
+            set_membership(
+                actor=delegated_operator(),
+                user=self.operator,
+                country=self.country,
+                role=Role.ADMIN,
+            )
+        self.assertFalse(CountryMembership.objects.exists())
+        self.assertFalse(MembershipChange.objects.exists())
 
     def test_audit_records_change_and_noop_has_no_extra_event(self):
         membership = self.set_role()
@@ -328,19 +357,25 @@ class RoleAwareAdminTests(TestCase):
                 self.assertNotContains(
                     self.client.get(reverse("admin:index")), "Country configurations"
                 )
+                self.assertEqual(
+                    self.client.post(
+                        reverse("admin:accounts_user_change", args=[self.demo.pk]),
+                        self.operator_form(
+                            [(self.wes_assignment.pk, self.wes, Role.OFFICER, True)],
+                            initial=1,
+                        ),
+                    ).status_code,
+                    403,
+                )
 
     def test_operator_permission_is_explicit_and_requires_staff(self):
-        delegated = User.objects.create_user("delegated", is_staff=True)
-        permission = Permission.objects.get(
-            codename="provision_platform", content_type__app_label="accounts"
-        )
-        delegated.user_permissions.add(permission)
+        delegated = delegated_operator()
         self.client.force_login(delegated)
         self.assertEqual(
             self.client.get(reverse("admin:accounts_user_changelist")).status_code, 200
         )
         self.assertEqual(
-            self.client.get(reverse("admin:auth_group_changelist")).status_code, 200
+            self.client.get(reverse("admin:auth_group_changelist")).status_code, 403
         )
         self.assertEqual(
             self.client.get(
@@ -353,6 +388,243 @@ class RoleAwareAdminTests(TestCase):
         self.assertEqual(
             self.client.get(reverse("admin:accounts_user_changelist")).status_code, 302
         )
+
+    def test_delegated_user_admin_hides_protected_users_and_denies_their_edits(self):
+        staff = delegated_operator()
+        direct = User.objects.create_user(
+            "direct-grant", password="fixture-original-pass"
+        )
+        direct.user_permissions.add(
+            self.hq.permissions.get(codename=HQ_PERMISSION_CODENAME)
+        )
+        grouped = User.objects.create_user(
+            "grouped-grant", password="fixture-original-pass"
+        )
+        other_group = Group.objects.create(name="Other staff")
+        grouped.groups.add(other_group)
+        self.demo.groups.add(self.hq)
+
+        self.client.force_login(staff)
+        changelist = reverse("admin:accounts_user_changelist")
+        response = self.client.get(changelist)
+        self.assertQuerySetEqual(response.context["cl"].result_list, [self.demo])
+        for user in (self.operator, staff, direct, grouped):
+            with self.subTest(user=user):
+                self.assertEqual(
+                    self.client.get(changelist, {"q": user.username})
+                    .context["cl"]
+                    .result_count,
+                    0,
+                )
+                current = User.objects.values().get(pk=user.pk)
+                groups = set(user.groups.values_list("pk", flat=True))
+                grants = set(user.user_permissions.values_list("pk", flat=True))
+                for editor in ("change", "history", "delete"):
+                    url = reverse(f"admin:accounts_user_{editor}", args=[user.pk])
+                    self.assertEqual(self.client.get(url).status_code, 302)
+                    self.assertEqual(
+                        self.client.post(
+                            url, {"post": "yes", "username": "changed"}
+                        ).status_code,
+                        302,
+                    )
+                password_url = reverse(
+                    "admin:auth_user_password_change", args=[user.pk]
+                )
+                password_form = {
+                    "usable_password": "true",
+                    "password1": "fixture-replacement-pass",
+                    "password2": "fixture-replacement-pass",
+                }
+                self.assertEqual(self.client.get(password_url).status_code, 404)
+                self.assertEqual(
+                    self.client.post(password_url, password_form).status_code, 404
+                )
+                self.assertEqual(User.objects.values().get(pk=user.pk), current)
+                self.assertEqual(set(user.groups.values_list("pk", flat=True)), groups)
+                self.assertEqual(
+                    set(user.user_permissions.values_list("pk", flat=True)), grants
+                )
+
+        group_route = reverse("admin:auth_group_change", args=[self.hq.pk])
+        self.assertEqual(self.client.get(group_route).status_code, 403)
+        self.assertEqual(
+            self.client.post(group_route, {"name": "changed"}).status_code, 403
+        )
+        self.hq.refresh_from_db()
+        self.assertEqual(self.hq.name, HQ_GROUP)
+        self.assertEqual(self.demo.memberships.get().role, Role.OFFICER)
+        self.assertFalse(MembershipChange.objects.exists())
+
+    def test_delegated_operator_can_provision_an_ordinary_account_and_assign_hq(self):
+        staff = delegated_operator()
+        self.client.force_login(staff)
+        password = "fixture-first-pass"
+        self.assertEqual(
+            self.client.post(
+                reverse("admin:accounts_user_add"),
+                {
+                    "username": "new-member",
+                    "usable_password": "true",
+                    "password1": password,
+                    "password2": password,
+                },
+            ).status_code,
+            302,
+        )
+        created = User.objects.get(username="new-member")
+        self.assertTrue(created.check_password(password))
+        self.assertFalse(created.is_superuser)
+
+        password = "fixture-replacement-pass"
+        self.assertEqual(
+            self.client.post(
+                reverse("admin:auth_user_password_change", args=[self.demo.pk]),
+                {
+                    "usable_password": "true",
+                    "password1": password,
+                    "password2": password,
+                },
+            ).status_code,
+            302,
+        )
+        self.demo.refresh_from_db()
+        self.assertTrue(self.demo.check_password(password))
+
+        url = reverse("admin:accounts_user_change", args=[self.demo.pk])
+        form = self.client.get(url).context["adminform"].form
+        self.assertQuerySetEqual(form.fields["groups"].queryset, [self.hq])
+        self.assertNotIn("is_superuser", form.fields)
+        self.assertNotIn("user_permissions", form.fields)
+        rows = [(self.wes_assignment.pk, self.wes, Role.ADMIN, True)]
+        self.assertEqual(
+            self.client.post(
+                url, self.operator_form(rows, initial=1, groups=[self.hq.pk])
+            ).status_code,
+            302,
+        )
+        self.assertQuerySetEqual(self.demo.groups.all(), [self.hq])
+        self.assertEqual(self.demo.memberships.get().role, Role.ADMIN)
+        self.assertEqual(MembershipChange.objects.get().actor, staff)
+        self.assertEqual(
+            self.client.post(url, self.operator_form(rows, initial=1)).status_code, 302
+        )
+        self.assertFalse(self.demo.groups.exists())
+        self.assertEqual(MembershipChange.objects.count(), 1)
+
+    def test_delegated_operator_cannot_submit_privilege_fields_or_unsafe_groups(self):
+        staff = delegated_operator()
+        self.client.force_login(staff)
+        url = reverse("admin:accounts_user_change", args=[self.demo.pk])
+        rows = [(self.wes_assignment.pk, self.wes, Role.ADMIN, True)]
+        data = self.operator_form(rows, initial=1)
+        grant = staff.user_permissions.get()
+        with self.subTest("privilege fields"):
+            for field, value in (
+                ("is_superuser", "on"),
+                ("user_permissions", [grant.pk]),
+            ):
+                self.assertEqual(
+                    self.client.post(url, {**data, field: value}).status_code, 403
+                )
+            self.assertEqual(
+                self.client.post(
+                    reverse("admin:accounts_user_add"),
+                    {"username": "invalid-new", "groups": [self.hq.pk]},
+                ).status_code,
+                403,
+            )
+            self.assertFalse(User.objects.filter(username="invalid-new").exists())
+
+        with self.subTest("unknown group"):
+            foreign = Group.objects.create(name="Unrelated group")
+            response = self.client.post(url, {**data, "groups": [foreign.pk]})
+            self.assertContains(response, "Select a valid choice")
+
+        with self.subTest("edited HQ permissions"):
+            self.hq.permissions.add(grant)
+            response = self.client.post(url, {**data, "groups": [self.hq.pk]})
+            self.assertContains(response, "Select a valid choice")
+            self.assertFalse(
+                response.context["adminform"].form.fields["groups"].queryset.exists()
+            )
+            self.hq.permissions.remove(grant)
+        with self.subTest("missing HQ group"):
+            self.hq.name = "Retired group"
+            self.hq.save(update_fields=["name"])
+            response = self.client.post(url, {**data, "groups": [self.hq.pk]})
+            self.assertContains(response, "Select a valid choice")
+
+        self.demo.refresh_from_db()
+        self.assertTrue(self.demo.check_password("demo-password"))
+        self.assertFalse(self.demo.is_superuser)
+        self.assertFalse(self.demo.user_permissions.exists())
+        self.assertFalse(self.demo.groups.exists())
+        self.assertEqual(self.demo.memberships.get().role, Role.OFFICER)
+        self.assertFalse(MembershipChange.objects.exists())
+
+    def test_superuser_retains_group_and_privileged_account_access(self):
+        staff = delegated_operator()
+        self.client.force_login(self.operator)
+        response = self.client.get(
+            reverse("admin:accounts_user_change", args=[staff.pk])
+        )
+        self.assertIn("is_superuser", response.context["adminform"].form.fields)
+        self.assertIn("user_permissions", response.context["adminform"].form.fields)
+        self.assertEqual(
+            self.client.get(
+                reverse("admin:auth_group_change", args=[self.hq.pk])
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("admin:auth_user_password_change", args=[staff.pk]),
+                {
+                    "password1": "fixture-privileged-pass",
+                    "password2": "fixture-privileged-pass",
+                },
+            ).status_code,
+            302,
+        )
+        staff.refresh_from_db()
+        self.assertTrue(staff.check_password("fixture-privileged-pass"))
+
+    def test_membership_detail_links_only_to_scoped_country(self):
+        admin_membership = self.set_assignment(self.ess, Role.ADMIN)
+        member = User.objects.create_user("visible-officer")
+        membership = CountryMembership.objects.create(
+            user=member, country=self.ess, role=Role.OFFICER
+        )
+        url = reverse("admin:accounts_countrymembership_change", args=[membership.pk])
+        country_url = reverse(
+            "admin:countries_assignedcountry_change", args=[self.ess.pk]
+        )
+        self.client.force_login(self.demo)
+        for groups in ((), (self.hq,)):
+            self.demo.groups.set(groups)
+            with self.subTest(hq=bool(groups)):
+                response = self.client.get(url)
+                self.assertContains(
+                    response,
+                    f'<div class="readonly">{member.username}</div>',
+                    html=True,
+                )
+                self.assertContains(
+                    response, f'<a href="{country_url}">Essos</a>', html=True
+                )
+                for reserved, pk in (
+                    ("accounts_user", member.pk),
+                    ("countries_country", self.ess.pk),
+                ):
+                    self.assertNotContains(
+                        response, reverse(f"admin:{reserved}_change", args=[pk])
+                    )
+                self.assertEqual(self.client.get(country_url).status_code, 200)
+        self.demo.groups.remove(self.hq)
+        admin_membership.is_active = False
+        admin_membership.save(update_fields=["is_active"])
+        self.assertEqual(self.client.get(country_url).status_code, 302)
 
     def test_inline_invalid_posts_leave_membership_and_audit_unchanged(self):
         self.client.force_login(self.operator)
@@ -492,3 +764,89 @@ class RoleAwareAdminTests(TestCase):
         self.demo.save(update_fields=["is_active"])
         self.assertEqual(self.client.get(reverse("admin:index")).status_code, 302)
         self.assertEqual(self.client.get(reverse("dashboard")).status_code, 302)
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class DelegatedEditConcurrencyTests(TransactionTestCase):
+    def post_during_privilege_change(
+        self, locked_row, staff, url, data, grant_privilege
+    ):
+        row_model = type(locked_row)
+        waiting_for_lock = Event()
+
+        def observe_lock(execute, sql, params, many, context):
+            if "FOR UPDATE" in sql and row_model._meta.db_table in sql:
+                waiting_for_lock.set()
+            return execute(sql, params, many, context)
+
+        def delegated_request():
+            try:
+                client = Client()
+                client.force_login(staff)
+                with connection.execute_wrapper(observe_lock):
+                    return client.post(url, data)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                row_model.objects.select_for_update().get(pk=locked_row.pk)
+                response = executor.submit(delegated_request)
+                self.assertTrue(
+                    waiting_for_lock.wait(timeout=5),
+                    "Expected the delegated editor to lock the row",
+                )
+                grant_privilege()
+            return response.result(timeout=10)
+
+    def test_permission_committed_while_password_editor_waits_protects_target(self):
+        staff = delegated_operator()
+        target = User.objects.create_user(
+            "pending-promotion", password="fixture-original-pass"
+        )
+        grant = staff.user_permissions.get()
+
+        response = self.post_during_privilege_change(
+            target,
+            staff,
+            reverse("admin:auth_user_password_change", args=[target.pk]),
+            {
+                "usable_password": "true",
+                "password1": "fixture-replacement-pass",
+                "password2": "fixture-replacement-pass",
+            },
+            lambda: target.user_permissions.add(grant),
+        )
+
+        self.assertEqual(response.status_code, 404)
+        target.refresh_from_db()
+        self.assertTrue(target.check_password("fixture-original-pass"))
+        self.assertQuerySetEqual(target.user_permissions.all(), [grant])
+
+    def test_unsafe_hq_group_permission_committed_while_editor_waits_blocks_assignment(
+        self,
+    ):
+        staff = delegated_operator()
+        target = User.objects.create_user("pending-assignment")
+        hq = Group.objects.get(name=HQ_GROUP)
+        data = {
+            "username": target.username,
+            "is_active": "on",
+            "groups": [hq.pk],
+            "date_joined_0": "2026-01-01",
+            "date_joined_1": "00:00:00",
+            "memberships-TOTAL_FORMS": "0",
+            "memberships-INITIAL_FORMS": "0",
+        }
+
+        response = self.post_during_privilege_change(
+            hq,
+            staff,
+            reverse("admin:accounts_user_change", args=[target.pk]),
+            data,
+            lambda: hq.permissions.add(staff.user_permissions.get()),
+        )
+
+        self.assertContains(response, "Select a valid choice")
+        self.assertFalse(target.groups.exists())
+        self.assertFalse(MembershipChange.objects.exists())

@@ -1,4 +1,5 @@
 from django.apps import AppConfig
+from django.apps import apps as global_apps
 from django.db.models.signals import post_migrate
 
 HQ_GROUP = "LEP Administrators"
@@ -6,7 +7,7 @@ HQ_PERMISSION_CODENAME = "view_all_countries"
 HQ_PERMISSION = f"countries.{HQ_PERMISSION_CODENAME}"
 
 
-def setup_hq_group(sender, *, apps, using, **kwargs):
+def setup_hq_group(sender, *, using, apps=global_apps, **kwargs):
     permission_model = apps.get_model("auth", "Permission")
     permission = (
         permission_model.objects.using(using)
