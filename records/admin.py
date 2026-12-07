@@ -8,12 +8,13 @@ from accounts.admin_access import OperatorOnlyAdmin
 from countries.admin_access import CountryScopedAdmin
 from countries.policy import visible_countries, writable_countries
 
-from .forms import RegistrationCountryForm, RegistrationForm
+from .forms import ReferenceDataForm, RegistrationCountryForm, RegistrationForm
 from .models import BeneficiaryRecord, District, Program
 from .services import register
 
 
 class ReferenceDataAdmin(OperatorOnlyAdmin, admin.ModelAdmin):
+    form = ReferenceDataForm
     list_display = ("name", "country")
     list_filter = ("country",)
     list_select_related = ("country",)
@@ -43,6 +44,12 @@ class ScopedRelatedFilter(admin.RelatedOnlyFieldListFilter):
 
 @admin.register(BeneficiaryRecord)
 class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
+    allowed_lookups = {
+        "country__id__exact",
+        "district__id__exact",
+        "program__id__exact",
+        "status__exact",
+    }
     list_display = (
         "beneficiary_reference",
         "country_name",
@@ -73,6 +80,9 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
         "reviewed_at",
         "is_imported",
     )
+
+    def lookup_allowed(self, lookup, value, request=None):
+        return lookup in self.allowed_lookups
 
     @admin.display(description="Country", ordering="country__name")
     def country_name(self, record):

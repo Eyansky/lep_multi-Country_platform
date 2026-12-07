@@ -58,6 +58,108 @@ def registration_payload(record, **overrides):
     } | overrides
 
 
+@pytest.mark.parametrize("hq", [False, True])
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        "verification_reference",
+        "verification_reference__startswith",
+        "verification_reference__isnull",
+        "created_by_id",
+    ],
+)
+def test_record_changelist_rejects_private_lookups(client, admin_records, hq, lookup):
+    actor, local, _ = admin_records
+    if hq:
+        actor.groups.add(Group.objects.get(name=HQ_GROUP))
+    response = client.get(
+        record_url("changelist"), {lookup: local.verification_reference}
+    )
+    assert response.status_code == 400
+    assert "cl" not in (response.context or {})
+    assert local.verification_reference not in response.content.decode()
+
+
+def test_record_changelist_preserves_public_controls(client, admin_records):
+    actor, local, foreign = admin_records
+    actor.groups.add(Group.objects.get(name=HQ_GROUP))
+    listing = client.get(record_url("changelist"), {"_facets": "1", "o": "0", "p": "1"})
+    assert list(listing.context["cl"].result_list) == [foreign, local]
+    listing = client.get(
+        record_url("changelist"),
+        {
+            "country__id__exact": local.country_id,
+            "district__id__exact": local.district_id,
+            "program__id__exact": local.program_id,
+            "status__exact": Status.ACTIVE,
+            "q": local.beneficiary_reference,
+        },
+    )
+    assert list(listing.context["cl"].result_list) == [local]
+
+
+@pytest.mark.parametrize("model", [District, Program])
+def test_reference_data_names_are_validated_on_add_and_edit(
+    client, make_country, local_refs, model
+):
+    client.force_login(User.objects.create_superuser("reference-operator"))
+    country = local_refs[0]
+    other = make_country("ESS", "Essos")
+    before = model.objects.create(country=country, name="In use")
+    candidate = model.objects.create(country=country, name="To rename")
+    add_url = reverse(f"admin:records_{model._meta.model_name}_add")
+    change_url = reverse(
+        f"admin:records_{model._meta.model_name}_change", args=[candidate.pk]
+    )
+    message = "This name is already in use in this country."
+
+    add = client.post(add_url, {"name": before.name, "country": country.pk})
+    edit = client.post(change_url, {"name": before.name, "country": other.pk})
+    for response in (add, edit):
+        assert response.status_code == 200
+        assert response.context["adminform"].form.errors["name"] == [message]
+    candidate.refresh_from_db()
+    assert (candidate.name, candidate.country) == ("To rename", country)
+    assert client.post(add_url, {"name": before.name}).status_code == 200
+    missing_name = client.post(change_url, {})
+    assert "name" in missing_name.context["adminform"].form.errors
+    assert (
+        client.post(add_url, {"name": before.name, "country": other.pk}).status_code
+        == 302
+    )
+    # Keeping one's own name and using a name from another country are both valid.
+    assert client.post(change_url, {"name": candidate.name}).status_code == 302
+    model.objects.create(country=other, name="Cross-country name")
+    assert client.post(change_url, {"name": "Cross-country name"}).status_code == 302
+
+
+@pytest.mark.django_db(transaction=True)
+def test_competing_reference_renames_return_one_inline_error(
+    client, local_refs, run_during_row_lock
+):
+    country, first, _ = local_refs
+    second = District.objects.create(country=country, name="Second district")
+    operator = User.objects.create_superuser("rename-operator")
+    client.force_login(operator)
+    competing_client = Client()
+    competing_client.force_login(operator)
+    first_url = reverse("admin:records_district_change", args=[first.pk])
+    second_url = reverse("admin:records_district_change", args=[second.pk])
+    data = {"name": "Shared name"}
+
+    def rename_first():
+        assert client.post(first_url, data).status_code == 302
+
+    response = run_during_row_lock(
+        country, lambda: competing_client.post(second_url, data), rename_first
+    )
+    assert response.status_code == 200
+    assert response.context["adminform"].form.errors["name"] == [
+        "This name is already in use in this country."
+    ]
+    assert list(District.objects.filter(country=country, name=data["name"])) == [first]
+
+
 def test_scoped_listing_search_filters_and_detail(client, admin_records):
     _, local, foreign = admin_records
     listing = client.get(record_url("changelist"))

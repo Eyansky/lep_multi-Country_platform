@@ -1,8 +1,32 @@
 from django import forms
+from django.db import router
 
 from countries.models import Country
 
 from .models import District, Program, validate_reference
+
+
+class ReferenceDataForm(forms.ModelForm):
+    def clean(self):
+        cleaned_data = super().clean()
+        instance = self.instance
+        country = cleaned_data.get("country")
+        country_id = (
+            country.pk if instance._state.adding and country else instance.country_id
+        )
+        if country_id is None or "name" not in cleaned_data:
+            return cleaned_data
+
+        # The admin holds its write transaction open through validation and save.
+        model = type(instance)
+        database = router.db_for_write(model)
+        Country.objects.using(database).select_for_update().get(pk=country_id)
+        names = model.objects.using(database).filter(
+            country_id=country_id, name=cleaned_data["name"]
+        )
+        if names.exclude(pk=instance.pk).exists():
+            self.add_error("name", "This name is already in use in this country.")
+        return cleaned_data
 
 
 class RegistrationCountryForm(forms.Form):
