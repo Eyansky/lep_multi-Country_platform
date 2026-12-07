@@ -336,6 +336,8 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
             return HttpResponseNotAllowed(["POST"])
         record = self.get_object(request, unquote(object_id))
         if record is None:
+            # Django's own change and delete views redirect a missing object
+            # this way; reuse it so the message matches theirs.
             return self._get_obj_does_not_exist_redirect(request, self.opts, object_id)
         change_url = reverse(
             "admin:records_beneficiaryrecord_change",
