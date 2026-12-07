@@ -13,7 +13,7 @@ The UI is intentionally minimal. **Visual design is not a major assessment crite
 - pip
 - Docker with Compose, for the PostgreSQL 16 database. Without `DATABASE_URL`, the app falls back to a local SQLite file for a quick look.
 
-Pinned versions: Django 5.2.20, Django REST Framework 3.17.2, psycopg 3.3.9 and dj-database-url 3.1.2 (`requirements.txt`). Test tooling is pinned in `requirements-dev.txt`.
+Runtime versions are pinned in `requirements.txt`, including Django 5.2.20, Django REST Framework 3.17.2, Simple JWT, drf-spectacular, its Swagger UI assets, and psycopg. Test tooling is pinned in `requirements-dev.txt`.
 
 ## 2. Run locally
 
@@ -56,6 +56,7 @@ Settings read their values from the process environment through small functions 
 | `DJANGO_SECRET_KEY` | development-only key | Signing key. Set a unique, secret value for any shared environment. |
 | `DJANGO_DEBUG` | `True` | `true/false`, `1/0`, `yes/no` or `on/off`. Any other value stops start-up with an error. |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated host names. Blank entries are ignored. |
+| `API_DOCS_ENABLED` | `True` | Enables Swagger UI and the OpenAPI endpoint when `DJANGO_DEBUG=True`. Both routes return `404` with debug off. |
 | `DEMO_PASSWORD` | generated for new demo users | Optional shared password for accounts created by the local demo commands. Existing passwords are preserved. |
 | `POSTGRES_PASSWORD` | none (required by Compose) | Password for the Compose PostgreSQL container. It must match the password in `DATABASE_URL`. |
 
@@ -78,7 +79,7 @@ Coverage discovers files from disk (`source = ["."]`), so a module that no test 
 
 Migrations are measured. Generated migrations run in full when the test database is built, and any handwritten migration logic must be tested.
 
-CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection and `scripts/test`.
+CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection, OpenAPI schema validation and `scripts/test`.
 
 Coverage baseline: the unmodified starter (`bf66fa2`) measured 82% statement and branch coverage, excluding tests. The dashboard view, `asgi.py` and `wsgi.py` were never executed.
 
@@ -130,7 +131,7 @@ Country administrators and officers can open **Admin → Beneficiary records →
 
 The registration service takes the actor from the signed-in request, derives the initial status from the country configuration, and saves one audit event with the record in the same transaction. Verification references are accepted on creation. Record detail shows whether one was provided, and audit metadata contains the initial status. Verification references may repeat because the assessment does not define a person-level uniqueness rule. Beneficiary references are unique per country.
 
-PostgreSQL checks that a record's district and program belong to its country and prevents country reassignment for all three. The registration service checks the relationships on both PostgreSQL and SQLite. Review actions, reporting, and REST endpoints follow in later phases. [Records schema and integrity decisions](docs/records.md)
+PostgreSQL checks that a record's district and program belong to its country and prevents country reassignment for all three. The registration service checks those relationships on PostgreSQL and SQLite and handles writes from Django admin and the API. [Records schema and integrity decisions](docs/records.md)
 
 ### Seed the operational demo
 
@@ -178,20 +179,17 @@ Suggested initial operational record fields (you may justify changes):
 - Status
 - Registration date
 
-## 6. API expectations
+## 6. Countries and records API
 
-Implement and document APIs that provide at least the following capabilities. You may adjust URL patterns and response formats, but explain your choices.
+The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, plus audited beneficiary registration. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
 
-| Capability | Expected behaviour |
-|---|---|
-| List countries | Return only countries the authenticated user is allowed to see. |
-| Country details | Return details for a country, subject to authorization. |
-| Central dashboard | Return consolidated operational statistics for authorized LEP users. |
-| Country dashboard | Return statistics for one country, subject to authorization. |
-| List operational records | Support appropriate filtering and pagination. |
-| Create operational record | Validate input and enforce country-level permissions. |
+Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI schema from `/api/v1/schema/` or generate and validate it from the command line.
 
-At least two endpoints must be functional. A stronger submission will implement the core capabilities above and include at least 30% cooverage tests.
+```bash
+python manage.py spectacular --validate --fail-on-warn --file /tmp/lep-openapi.yaml
+```
+
+The API throttle uses Django's in-process cache. A shared cache is needed for consistent rate limits across multiple processes. Dashboard and user directory endpoints are scheduled for later phases.
 
 ## 7. Required documentation
 
@@ -199,7 +197,7 @@ Add these files (or equivalent documentation):
 
 - `ARCHITECTURE.md`: architecture diagram and explanation of multi-tenancy, country customization, and central aggregation.
 - `TECHNICAL_DECISIONS.md`: important choices, alternatives considered, and trade-offs.
-- `API.md`: endpoints, authentication, permissions, example requests/responses, errors, and rate limits.
+- [API.md](docs/API.md) covers endpoints, authentication, permissions, examples, errors, and rate limits.
 - Database ER diagram or schema documentation.
 - Update this README with any additional setup, environment variables, and deployment instructions.
 

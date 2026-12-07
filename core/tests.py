@@ -1,8 +1,14 @@
+from datetime import timedelta
+
+import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles import finders
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
-from accounts.models import CountryMembership
+from accounts.models import CountryMembership, User
+from core.api import api_exception_handler
 from countries.models import Country, CountryConfig
 
 
@@ -67,3 +73,222 @@ class SessionLoginTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("_auth_user_id", self.client.session)
+
+
+@pytest.mark.django_db
+def test_valid_credentials_issue_access_and_refresh_tokens(api_client):
+    user = User.objects.create_user("officer", password="example-password")
+    response = api_client.post(
+        reverse("api_v1:token-obtain"),
+        {"username": user.username, "password": "example-password"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    access = AccessToken(response.data["access"])
+    refresh = RefreshToken(response.data["refresh"])
+    assert access["user_id"] == refresh["user_id"] == str(user.pk)
+    assert access["exp"] - access["iat"] == timedelta(minutes=10).total_seconds()
+    assert refresh["exp"] - refresh["iat"] == timedelta(days=1).total_seconds()
+
+
+@pytest.mark.django_db
+def test_token_denials_do_not_reveal_account_state(api_client):
+    User.objects.create_user("active", password="example-password")
+    User.objects.create_user("disabled", password="example-password", is_active=False)
+    url = reverse("api_v1:token-obtain")
+    responses = [
+        api_client.post(url, {"username": name, "password": password}, format="json")
+        for name, password in (
+            ("active", "incorrect-password"),
+            ("disabled", "example-password"),
+            ("unknown", "example-password"),
+        )
+    ]
+
+    for response in responses:
+        assert response.status_code == 401
+        assert response["WWW-Authenticate"].startswith("Bearer ")
+        assert response.data == responses[0].data
+        assert response.data["error"]["code"] == "authentication_failed"
+
+
+@pytest.mark.django_db
+def test_token_budget_counts_invalid_attempts_by_peer_ip(api_client):
+    url = reverse("api_v1:token-obtain")
+    payload = {"username": "unknown", "password": "example-password"}
+    for attempt in range(5):
+        response = api_client.post(
+            url, payload, format="json", HTTP_X_FORWARDED_FOR=f"192.0.2.{attempt + 1}"
+        )
+        assert response.status_code == 401
+
+    response = api_client.post(url, payload, format="json")
+    assert response.status_code == 429
+    assert response.data["error"]["code"] == "throttled"
+    assert int(response["Retry-After"]) > 0
+    assert (
+        api_client.post(
+            url, payload, format="json", REMOTE_ADDR="192.0.2.22"
+        ).status_code
+        == 401
+    )
+
+
+def test_token_request_errors_use_the_api_envelope(api_client):
+    url = reverse("api_v1:token-obtain")
+    missing = api_client.post(url, {}, format="json")
+    malformed = api_client.post(url, "{", content_type="application/json")
+    method = api_client.get(url)
+
+    assert missing.status_code == malformed.status_code == 400
+    assert missing.data["error"]["code"] == "validation_error"
+    assert set(missing.data["error"]["details"]) == {"username", "password"}
+    assert malformed.data["error"]["code"] == "bad_request"
+    assert method.status_code == 405
+    assert method.data["error"]["code"] == "method_not_allowed"
+    assert "POST" in method["Allow"]
+
+
+@pytest.mark.django_db
+def test_bearer_errors_separate_missing_and_invalid_tokens_only(api_client):
+    url = reverse("api_v1:country-list")
+    missing = api_client.get(url)
+    api_client.credentials(HTTP_AUTHORIZATION="Bearer not-a-token")
+    malformed = api_client.get(url)
+
+    assert missing.status_code == malformed.status_code == 401
+    assert missing.data["error"]["code"] == "not_authenticated"
+    assert malformed.data["error"]["code"] == "token_not_valid"
+    for response in (missing, malformed):
+        assert response["WWW-Authenticate"].startswith("Bearer ")
+
+    disabled = User.objects.create_user("disabled", is_active=False)
+    removed = User.objects.create_user("removed")
+    removed_token = str(AccessToken.for_user(removed))
+    removed.delete()
+    responses = []
+    for token in (str(AccessToken.for_user(disabled)), removed_token):
+        api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        responses.append(api_client.get(url))
+
+    # Inactive and deleted accounts must not be distinguishable.
+    for response in responses:
+        assert response.status_code == 401
+        assert response.data == {
+            "error": {
+                "code": "authentication_failed",
+                "message": "Valid authentication credentials are required.",
+            }
+        }
+
+
+def test_unexpected_errors_are_left_to_django():
+    assert api_exception_handler(RuntimeError("internal"), {}) is None
+
+
+def test_swagger_uses_local_assets_and_the_versioned_schema(api_client, settings):
+    settings.DEBUG = True
+    settings.API_DOCS_ENABLED = True
+    response = api_client.get(reverse("api_v1:docs"))
+    css = "drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css"
+    js = "drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js"
+
+    assert response.status_code == 200
+    for asset in (css, js):
+        assert finders.find(asset)
+        assert f"/static/{asset}".encode() in response.content
+    assert reverse("api_v1:schema").encode() in response.content
+    assert b'"persistAuthorization": false' in response.content
+    assert b"cdn.jsdelivr.net" not in response.content
+
+
+@pytest.mark.parametrize(("debug", "enabled"), [(False, True), (True, False)])
+def test_api_docs_and_schema_are_disabled_outside_enabled_debug(
+    api_client, settings, debug, enabled
+):
+    settings.DEBUG = debug
+    settings.API_DOCS_ENABLED = enabled
+    for name in ("api_v1:schema", "api_v1:docs"):
+        assert api_client.get(reverse(name)).status_code == 404
+
+
+def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
+    api_client, settings
+):
+    settings.DEBUG = True
+    settings.API_DOCS_ENABLED = True
+    response = api_client.get(
+        reverse("api_v1:schema"), HTTP_ACCEPT="application/vnd.oai.openapi+json"
+    )
+
+    assert response.status_code == 200
+    schema = response.json()
+    assert {path: set(methods) for path, methods in schema["paths"].items()} == {
+        "/api/v1/auth/token/": {"post"},
+        "/api/v1/countries/": {"get"},
+        "/api/v1/countries/{id}/": {"get"},
+        "/api/v1/records/": {"get", "post"},
+        "/api/v1/records/{id}/": {"get"},
+    }
+    record_operations = schema["paths"]["/api/v1/records/"]
+    assert set(record_operations["post"]["responses"]) >= {
+        "201",
+        "400",
+        "401",
+        "403",
+        "429",
+    }
+    assert record_operations["post"]["security"] == [
+        {"jwtAuth": []},
+        {"cookieAuth": []},
+    ]
+    assert {
+        parameter["name"] for parameter in record_operations["get"]["parameters"]
+    } == {
+        "country",
+        "district",
+        "ordering",
+        "page",
+        "page_size",
+        "program",
+        "registered_after",
+        "registered_before",
+        "search",
+        "status",
+    }
+    components = schema["components"]["schemas"]
+    write_fields = components["RecordCreateRequest"]["properties"]
+    assert write_fields["verification_reference"]["writeOnly"] is True
+    assert "status" not in write_fields
+    read_fields = components["Record"]["properties"]
+    assert read_fields["has_verification_reference"]["type"] == "boolean"
+    assert "verification_reference" not in read_fields
+
+
+@pytest.mark.django_db
+def test_api_responses_are_never_cached(api_client):
+    User.objects.create_user("officer", password="example-password")
+    token = api_client.post(
+        reverse("api_v1:token-obtain"),
+        {"username": "officer", "password": "example-password"},
+        format="json",
+    )
+    api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token.data['access']}")
+    responses = (
+        token,
+        api_client.get(reverse("api_v1:country-list")),
+        api_client.get(reverse("api_v1:country-detail", args=[100_000])),
+    )
+
+    assert [response.status_code for response in responses] == [200, 200, 404]
+    for response in responses:
+        assert "no-store" in response["Cache-Control"]
+        assert "private" in response["Cache-Control"]
+
+
+def test_non_api_pages_keep_their_own_cache_policy(client):
+    response = client.get(reverse("health"))
+
+    assert response.status_code == 200
+    assert not response.has_header("Cache-Control")
