@@ -86,13 +86,20 @@ PAGINATION_QUERY_PARAMS = (
 )
 
 
-def reject_unknown_query_params(query_params, allowed):
-    # A mistyped filter must not silently return the unfiltered list.
-    unknown = sorted(set(query_params) - set(allowed))
-    if unknown:
-        raise exceptions.ValidationError(
-            {name: ["Unknown query parameter."] for name in unknown}
-        )
+def validate_query_params(query_params, allowed):
+    """Reject unknown or repeated query parameters.
+
+    A mistyped filter must not silently return the unfiltered list, and a
+    repeated one must not silently apply only its last value.
+    """
+    errors = {}
+    for name in sorted(query_params):
+        if name not in allowed:
+            errors[name] = ["Unknown query parameter."]
+        elif len(query_params.getlist(name)) > 1:
+            errors[name] = ["Send this parameter once."]
+    if errors:
+        raise exceptions.ValidationError(errors)
 
 
 class DevelopmentDocsOnly(BasePermission):

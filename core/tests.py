@@ -261,7 +261,19 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
         "/api/v1/dashboard/": {"get"},
         "/api/v1/records/": {"get", "post"},
         "/api/v1/records/{id}/": {"get"},
+        "/api/v1/users/": {"get"},
     }
+    directory = schema["paths"]["/api/v1/users/"]["get"]
+    assert {parameter["name"] for parameter in directory["parameters"]} == {
+        "country",
+        "is_active",
+        "membership_active",
+        "page",
+        "page_size",
+        "role",
+        "search",
+    }
+    assert set(directory["responses"]) >= {"200", "400", "401", "403", "429"}
     record_operations = schema["paths"]["/api/v1/records/"]
     assert set(record_operations["post"]["responses"]) >= {
         "201",

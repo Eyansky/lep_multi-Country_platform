@@ -6,7 +6,7 @@ Use `/api/v1/` with JSON requests and responses. Paths end in a slash. IDs are i
 
 `POST /api/v1/auth/token/` accepts a Django username and password. It returns an `access` token valid for 10 minutes and a `refresh` token valid for one day. This release has no refresh endpoint, so the `refresh` token cannot be redeemed yet. When an access token expires, the API returns `401` with `token_not_valid`. Request a new pair from `/api/v1/auth/token/`. The authentication lifecycle release adds `POST /api/v1/auth/token/refresh/` with refresh-token rotation, a token blacklist and logout. These share the 5 requests per minute sign-in budget. Send `Authorization: Bearer <access>` for protected requests. A signed-in Django browser session also works. Send the current `csrftoken` cookie value as `X-CSRFToken` on session-authenticated writes.
 
-Country officers and country administrators can read and register records in their active, configured assignments. LEP administrators can read across active, configured countries, and only they can read the consolidated dashboard. Every account can read the dashboard of each country it can see. The `lep_admin` role takes precedence over local roles. A signed-in account without a business assignment sees empty lists. Role and country activity are evaluated on each request.
+Country officers and country administrators can read and register records in their active, configured assignments. LEP administrators can read across active, configured countries, and only they can read the consolidated dashboard. Every account can read the dashboard of each country it can see. LEP administrators and country administrators can read the user directory; country officers cannot. The `lep_admin` role takes precedence over local roles. A signed-in account without a business assignment sees empty lists. Role and country activity are evaluated on each request.
 
 ## Endpoints
 
@@ -20,8 +20,25 @@ Country officers and country administrators can read and register records in the
 | `GET /api/v1/records/{id}/` | `200` with a single visible record. |
 | `GET /api/v1/dashboard/` | `200` with consolidated totals and one row per active country. LEP administrators only. Other accounts receive `403`. |
 | `GET /api/v1/countries/{id}/dashboard/` | `200` with one visible country's totals, rejected count, registrations in the last 30 days, and program and district breakdowns. |
+| `GET /api/v1/users/` | `200` with a paginated list of people in the caller's directory and their memberships in the caller's countries. LEP and country administrators only. Country officers receive `403`. |
 
-The country and record lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list.
+The country, record and user lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list. A parameter sent more than once, such as `?status=active&status=pending`, also returns `400` instead of applying only one of the values.
+
+### Access by role
+
+The seeded demo gives these results for the four accounts that cover each kind of access. `mixed_role` administers Essos and is an officer in Westeros. `lep_admin` also holds a Westeros officer assignment, but its HQ role takes precedence and stays read-only. `ve_platform/tests/test_api_acceptance.py` makes these requests with real tokens and checks this table against them.
+
+| Operation | `lep_admin` | `essos_admin` | `essos_officer` | `mixed_role` |
+|---|---|---|---|---|
+| `GET /api/v1/countries/` | 200: Essos, Ulthos, Westeros | 200: Essos | 200: Essos | 200: Essos, Westeros |
+| `GET /api/v1/countries/{id}/` for Westeros | 200 | 404 | 404 | 200 |
+| `GET /api/v1/records/` | 200: 300 records | 200: 85 records | 200: 85 records | 200: 205 records |
+| `POST /api/v1/records/` | 403 in Essos | 201 in Essos | 403 in Westeros | 201 in Westeros |
+| `GET /api/v1/dashboard/` | 200 | 403 | 403 | 403 |
+| `GET /api/v1/countries/{id}/dashboard/` for Essos / Westeros | 200 / 200 | 200 / 404 | 200 / 404 | 200 / 200 |
+| `GET /api/v1/users/` | 200: 10 people | 200: 4 people | 403 | 200: 4 people |
+
+A refused registration leaves the record and audit counts unchanged.
 
 ### Record filters
 
@@ -146,6 +163,56 @@ The same officer token receives `403` from `GET /api/v1/dashboard/` and `404` fr
 2. Obtain a separate token as `lep_admin` and read `GET /api/v1/dashboard/`. The totals change from 300/290/10 to 301/290/11 (registrations, active beneficiaries, pending reviews). Essos changes from 85/75/10 to 86/75/11. Westeros stays at 120/120/0 and Ulthos at 95/95/0.
 3. Read the Essos dashboard again. `recent_registrations.count` is one higher.
 
+## User directory
+
+`GET /api/v1/users/` lists the people a caller may manage or oversee. Accounts are selected only through country memberships, never through staff or superuser status.
+
+- **LEP administrators** see everyone with a membership in an active, configured country, with each of those memberships.
+- **Country administrators** see everyone with a membership in a country they administer, and only those memberships. Someone who is also an officer in another country appears with the administered country's membership alone, so their role elsewhere stays private. A `mixed_role` account that administers Essos and serves as an officer in Westeros sees the Essos directory only.
+- **Country officers** and accounts without an active administrator membership receive `403`.
+
+Each result has `id`, `username`, `display_name` (the full name, or the username when no name is set), the account's `is_active`, and `memberships`. Each membership has its `id`, `country`, `role` and its own `is_active`. Responses never include email addresses, passwords, staff or superuser flags, groups or permissions. `count` is the number of people, not memberships. Results are ordered by username.
+
+| Query parameter | Effect |
+|---|---|
+| `country` | People with a membership in this country ID. A country outside the caller's directory yields an empty list. |
+| `role` | `country_admin` or `country_officer`. |
+| `membership_active` | `true` or `false`: whether the matching membership is active or suspended. |
+| `is_active` | `true` or `false`: whether the account itself is active. This is separate from `membership_active`. |
+| `search` | Case-insensitive username prefix. |
+
+`country`, `role` and `membership_active` must all match the same membership. For example, `?country=2&role=country_officer` returns Essos officers. It does not return `mixed_role`, who is an Essos administrator and a Westeros officer.
+
+With the seeded demo, `essos_admin` reads its directory:
+
+```bash
+curl -sS "$BASE/users/" -H "Authorization: Bearer $ACCESS"
+```
+
+```json
+{
+  "count": 4,
+  "next": null,
+  "previous": null,
+  "results": [
+    {"id": 3, "username": "essos_admin", "display_name": "essos_admin", "is_active": true,
+     "memberships": [{"id": 4, "country": {"id": 2, "code": "ESS", "name": "Essos"}, "role": "country_admin", "is_active": true}]},
+    {"id": 4, "username": "essos_officer", "display_name": "essos_officer", "is_active": true,
+     "memberships": [{"id": 5, "country": {"id": 2, "code": "ESS", "name": "Essos"}, "role": "country_officer", "is_active": true}]},
+    {"id": 6, "username": "mixed_role", "display_name": "mixed_role", "is_active": true,
+     "memberships": [{"id": 10, "country": {"id": 2, "code": "ESS", "name": "Essos"}, "role": "country_admin", "is_active": true}]},
+    {"id": 7, "username": "regional_officer", "display_name": "regional_officer", "is_active": true,
+     "memberships": [{"id": 9, "country": {"id": 2, "code": "ESS", "name": "Essos"}, "role": "country_officer", "is_active": true}]}
+  ]
+}
+```
+
+`?role=country_officer` narrows this to `essos_officer` and `regional_officer`. The same request from `lep_admin` returns all 10 seeded accounts; `regional_officer` and `mixed_role` then show both their Essos and Westeros memberships. The platform operator has no membership and is not listed. An `essos_officer` token receives `403`:
+
+```json
+{"error": {"code": "permission_denied", "message": "You do not have permission to perform this action."}}
+```
+
 ## Errors and request limits
 
 Every error uses the envelope `{"error": {"code", "message", "details"}}`. `details` appears only on validation errors. Each code has one fixed message.
@@ -158,7 +225,7 @@ Every error uses the envelope `{"error": {"code", "message", "details"}}`. `deta
 | `401` | `token_not_valid` | The bearer token is malformed or expired. Obtain a new token. Includes `WWW-Authenticate`. |
 | `401` | `authentication_failed` | Bad sign-in credentials, or a token for an account that can no longer sign in. Inactive and unknown accounts receive the same response. |
 | `403` | `csrf_failed` | A session-authenticated write did not send the `csrftoken` cookie value as `X-CSRFToken`. |
-| `403` | `permission_denied` | The country cannot be written with the caller's role, or a caller without the LEP administrator role requested `/api/v1/dashboard/`. Unknown and unavailable target countries receive the same response. |
+| `403` | `permission_denied` | The country cannot be written with the caller's role, a caller without the LEP administrator role requested `/api/v1/dashboard/`, or a caller who is neither an LEP administrator nor an active country administrator requested `/api/v1/users/`. Unknown and unavailable target countries receive the same response. |
 | `404` | `not_found` | A requested country, country dashboard or record is missing or outside the caller's scope, or a requested page is unavailable. |
 | `405` | `method_not_allowed` | The route does not support the requested method. |
 | `415` | `unsupported_media_type` | The request body is not `application/json`. |
