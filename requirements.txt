@@ -6,4 +6,6 @@ drf-spectacular==0.30.0
 drf-spectacular-sidecar==2026.10.1
 psycopg[binary]==3.3.9
 dj-database-url==3.1.2
+# WSGI server for any shared environment; runserver is for local development.
+gunicorn==27.0.1
 redis==7.4.1
