@@ -15,7 +15,7 @@ from countries.apps import HQ_GROUP
 from countries.models import Country
 from countries.policy import countries_with_roles, writable_countries
 from records.models import AuditEvent, BeneficiaryRecord, District, Program
-from records.services import register
+from records.services import register, review_record
 
 pytestmark = pytest.mark.django_db
 Role = CountryMembership.Role
@@ -115,11 +115,11 @@ def test_seed_repairs_missing_rows_without_rewriting_history(seed):
     pending = BeneficiaryRecord.objects.filter(
         country__code="ESS", status=Status.PENDING
     )
-    reviewed = pending.first()
-    reviewed.status = Status.REJECTED
-    reviewed.reviewed_by = User.objects.get(username="essos_admin")
-    reviewed.reviewed_at = timezone.now()
-    reviewed.save(update_fields=("status", "reviewed_by", "reviewed_at"))
+    reviewed = review_record(
+        actor=User.objects.get(username="essos_admin"),
+        record_id=pending.first().pk,
+        decision="reject",
+    )
     missing = pending.last()
     original_date = missing.registration_date
     reference = missing.beneficiary_reference
@@ -157,7 +157,9 @@ def test_seed_repairs_missing_rows_without_rewriting_history(seed):
         reviewed_by=reviewed.reviewed_by,
     ).exists()
     assert BeneficiaryRecord.objects.filter(pk=live.pk, is_imported=False).exists()
-    assert AuditEvent.objects.get().object_id == live.pk
+    assert list(
+        AuditEvent.objects.order_by("pk").values_list("action", "object_id")
+    ) == [("record.rejected", reviewed.pk), ("record.created", live.pk)]
     assert User.objects.get(pk=demo.pk).check_password("do-not-reset")
     assert dict(
         countries_with_roles(User.objects.get(pk=demo.pk)).values_list(

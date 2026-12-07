@@ -5,6 +5,21 @@ from .access import is_operator, provisionable_accounts
 from .models import CountryMembership, MembershipChange, User
 
 
+def lock_active_user(user):
+    """Lock an active account's row and return it fresh, or refuse.
+
+    Membership provisioning locks this same row before it changes an
+    assignment, so a business write holding it sees settled authority.
+    Call inside a transaction.
+    """
+    if not user.is_authenticated:
+        raise PermissionDenied
+    locked = User.objects.select_for_update().filter(pk=user.pk, is_active=True).first()
+    if locked is None:
+        raise PermissionDenied
+    return locked
+
+
 @transaction.atomic
 def set_membership(*, actor, user, country, role, is_active=True):
     """Set one assignment and record its change in the same transaction."""
