@@ -307,6 +307,8 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
         "/api/v1/countries/{id}/": {"get"},
         "/api/v1/countries/{id}/dashboard/": {"get"},
         "/api/v1/dashboard/": {"get"},
+        "/api/v1/memberships/{id}/reactivate/": {"post"},
+        "/api/v1/memberships/{id}/suspend/": {"post"},
         "/api/v1/records/": {"get", "post"},
         "/api/v1/records/{id}/": {"get"},
         "/api/v1/records/{id}/approve/": {"post"},
@@ -364,6 +366,17 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
         assert set(review["responses"]) == {
             "200",
             "400",
+            "401",
+            "403",
+            "404",
+            "409",
+            "429",
+        }
+    for verb in ("suspend", "reactivate"):
+        status_change = schema["paths"][f"/api/v1/memberships/{{id}}/{verb}/"]["post"]
+        assert "requestBody" not in status_change
+        assert set(status_change["responses"]) == {
+            "200",
             "401",
             "403",
             "404",

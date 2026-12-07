@@ -1,7 +1,12 @@
 from django.urls import path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
-from accounts.api import TokenObtainView, UserDirectoryView
+from accounts.api import (
+    OfficerReactivateView,
+    OfficerSuspendView,
+    TokenObtainView,
+    UserDirectoryView,
+)
 from countries.api import CountryDetailView, CountryListView
 from records.api import (
     RecordApproveView,
@@ -23,6 +28,16 @@ urlpatterns = [
         name="country-dashboard",
     ),
     path("dashboard/", LEPDashboardView.as_view(), name="dashboard"),
+    path(
+        "memberships/<int:pk>/suspend/",
+        OfficerSuspendView.as_view(),
+        name="membership-suspend",
+    ),
+    path(
+        "memberships/<int:pk>/reactivate/",
+        OfficerReactivateView.as_view(),
+        name="membership-reactivate",
+    ),
     path("records/", RecordListCreateView.as_view(), name="record-list"),
     path("records/<int:pk>/", RecordDetailView.as_view(), name="record-detail"),
     path(
