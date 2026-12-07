@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.core.validators import RegexValidator
+from django.core.validators import ProhibitNullCharactersValidator, RegexValidator
 from django.db import models
 
 
@@ -63,7 +63,12 @@ class BeneficiaryRecord(models.Model):
     status = models.CharField(max_length=16, choices=Status)
     registration_date = models.DateField()
     # NULL represents a missing reference. Registration normalizes blanks to NULL.
-    verification_reference = models.CharField(max_length=64, null=True, blank=True)  # noqa: DJ001
+    verification_reference = models.CharField(  # noqa: DJ001
+        max_length=64,
+        null=True,
+        blank=True,
+        validators=[ProhibitNullCharactersValidator()],
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
     )

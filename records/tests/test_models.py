@@ -97,3 +97,67 @@ def test_ownership_migration_dispatches_reversible_sql(vendor, expected):
     operation.database_forwards("records", editor, None, None)
     operation.database_backwards("records", editor, None, None)
     assert editor.execute.call_count == expected
+
+
+@pytest.mark.parametrize("vendor, expected", [("sqlite", 0), ("postgresql", 8)])
+def test_immutability_migration_is_reversible_and_postgres_only(vendor, expected):
+    migration = import_module("records.migrations.0003_immutable_country")
+    editor = SimpleNamespace(connection=SimpleNamespace(vendor=vendor), execute=Mock())
+    migration.protect_country(None, editor)
+    migration.unprotect_country(None, editor)
+    assert editor.execute.call_count == expected
+
+
+def test_postgres_rejects_moving_a_record_with_matching_references(
+    record_fields, make_country
+):
+    if connection.vendor != "postgresql":
+        pytest.skip("Ownership triggers are specific to PostgreSQL.")
+    record = BeneficiaryRecord.objects.create(**record_fields)
+    audit = AuditEvent.objects.create(
+        actor=record.created_by,
+        country=record.country,
+        object_type="beneficiary_record",
+        object_id=record.pk,
+        action="record.created",
+    )
+    other = make_country("ESS", "Essos")
+    district = District.objects.create(country=other, name="Destination district")
+    program = Program.objects.create(country=other, name="Destination program")
+    with pytest.raises(IntegrityError) as error, transaction.atomic():
+        BeneficiaryRecord.objects.filter(pk=record.pk).update(
+            country=other, district=district, program=program
+        )
+    assert (
+        error.value.__cause__.diag.constraint_name
+        == "records_beneficiaryrecord_country_immutable"
+    )
+    record.refresh_from_db()
+    audit.refresh_from_db()
+    assert record.country == audit.country == record_fields["country"]
+    assert record.district == record_fields["district"]
+    assert record.program == record_fields["program"]
+    record.status = BeneficiaryRecord.Status.PENDING
+    record.save()
+    record.refresh_from_db()
+    assert record.status == BeneficiaryRecord.Status.PENDING
+
+
+@pytest.mark.parametrize("model", [District, Program])
+def test_postgres_rejects_moving_unused_reference_data(model, make_country, local_refs):
+    if connection.vendor != "postgresql":
+        pytest.skip("Ownership triggers are specific to PostgreSQL.")
+    own = local_refs[0]
+    other = make_country("ESS", "Essos")
+    reference = model.objects.create(country=own, name="Unused reference")
+    with pytest.raises(IntegrityError) as error, transaction.atomic():
+        model.objects.filter(pk=reference.pk).update(country=other)
+    assert (
+        error.value.__cause__.diag.constraint_name
+        == f"{model._meta.db_table}_country_immutable"
+    )
+    reference.refresh_from_db()
+    assert reference.country == own
+    reference.name = "Renamed"
+    reference.save()
+    assert model.objects.get(pk=reference.pk).name == "Renamed"

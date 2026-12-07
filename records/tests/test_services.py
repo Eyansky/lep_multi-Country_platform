@@ -10,6 +10,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, connection, connections
 
 from accounts.models import CountryMembership, User
+from accounts.services import set_membership
 from countries.apps import HQ_GROUP
 from records.models import (
     REFERENCE_CONSTRAINT,
@@ -91,6 +92,7 @@ def test_registration_configures_status_and_audits_once(
         ({"beneficiary_reference": "X" * 41}, "beneficiary_reference"),
         ({"registration_date": "2025-04-01"}, "registration_date"),
         ({"verification_reference": 541}, "verification_reference"),
+        ({"verification_reference": "bad\x00reference"}, "verification_reference"),
         ({"verification_reference": "X" * 65}, "verification_reference"),
     ],
 )
@@ -298,3 +300,51 @@ def test_competing_registrations_commit_exactly_one_record_and_audit(
             "duplicate",
         ]
     assert BeneficiaryRecord.objects.count() == AuditEvent.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_registration_observes_membership_revocation_while_waiting(
+    registration, local_refs, run_during_row_lock
+):
+    officer = registration["actor"]
+    operator = User.objects.create_superuser("revoking-operator")
+
+    def revoke_membership():
+        set_membership(
+            actor=operator,
+            user=officer,
+            country=local_refs[0],
+            role=Role.OFFICER,
+            is_active=False,
+        )
+
+    with pytest.raises(PermissionDenied):
+        run_during_row_lock(
+            officer, lambda: register(**registration), revoke_membership
+        )
+    assert not officer.memberships.get().is_active
+    assert not BeneficiaryRecord.objects.exists()
+    assert not AuditEvent.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_registration_observes_program_deactivation_while_waiting(
+    registration, local_refs, run_during_row_lock
+):
+    program = local_refs[2]
+
+    def deactivate_program():
+        program.is_active = False
+        program.save(update_fields=("is_active",))
+
+    with pytest.raises(ValidationError) as error:
+        run_during_row_lock(
+            program, lambda: register(**registration), deactivate_program
+        )
+    assert error.value.message_dict == {
+        "program": ["Choose an active program in this country."]
+    }
+    program.refresh_from_db()
+    assert not program.is_active
+    assert not BeneficiaryRecord.objects.exists()
+    assert not AuditEvent.objects.exists()
