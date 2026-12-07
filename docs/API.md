@@ -22,7 +22,7 @@ Country officers and country administrators can read and register records in the
 | `GET /api/v1/countries/{id}/dashboard/` | `200` with one visible country's totals, rejected count, registrations in the last 30 days, and program and district breakdowns. |
 | `GET /api/v1/users/` | `200` with a paginated list of people in the caller's directory and their memberships in the caller's countries. LEP and country administrators only. Country officers receive `403`. |
 
-The country, record and user lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list.
+The country, record and user lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list. A parameter sent more than once, such as `?status=active&status=pending`, also returns `400` instead of applying only one of the values.
 
 ### Record filters
 

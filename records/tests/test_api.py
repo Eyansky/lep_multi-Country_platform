@@ -387,6 +387,17 @@ def test_record_api_rejects_unknown_query_parameters(api_client, officer):
     assert api_client.get(url, known).status_code == 200
 
 
+def test_record_api_rejects_repeated_query_parameters(api_client, officer):
+    api_client.force_authenticate(user=officer)
+    url = reverse("api_v1:record-list")
+
+    response = api_client.get(f"{url}?status=active&status=pending&page_size=5")
+    assert response.status_code == 400
+    assert response.data["error"]["details"] == {
+        "status": ["Send this parameter once."]
+    }
+
+
 def test_record_api_caps_pagination_and_does_not_expose_staff_data(
     api_client, officer, record_fields
 ):

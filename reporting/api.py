@@ -3,7 +3,7 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.api import reject_unknown_query_params
+from core.api import validate_query_params
 from core.api_schema import APIErrorSerializer
 from countries.policy import is_hq
 
@@ -31,7 +31,7 @@ class LEPDashboardView(APIView):
         },
     )
     def get(self, request):
-        reject_unknown_query_params(request.query_params, ())
+        validate_query_params(request.query_params, ())
         return Response(LEPDashboardSerializer(lep_overview(request.user)).data)
 
 
@@ -48,7 +48,7 @@ class CountryDashboardView(APIView):
         },
     )
     def get(self, request, pk):
-        reject_unknown_query_params(request.query_params, ())
+        validate_query_params(request.query_params, ())
         return Response(
             CountryDashboardSerializer(country_report(request.user, pk)).data
         )

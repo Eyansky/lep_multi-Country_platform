@@ -11,7 +11,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from core.api import (
     PAGINATION_QUERY_PARAMS,
     TokenObtainRateThrottle,
-    reject_unknown_query_params,
+    validate_query_params,
 )
 from core.api_schema import APIErrorSerializer
 from countries.policy import can_view_directory, directory_memberships
@@ -99,7 +99,7 @@ class UserDirectoryView(ListAPIView):
 
     def filter_queryset(self, queryset):
         params = self.request.query_params
-        reject_unknown_query_params(
+        validate_query_params(
             params, (*DirectoryFiltersSerializer().fields, *PAGINATION_QUERY_PARAMS)
         )
         # A plain dict keeps omitted booleans unset rather than false.

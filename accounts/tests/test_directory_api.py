@@ -285,6 +285,16 @@ def test_invalid_or_unknown_filters_are_rejected(api_client, directory, params):
     assert set(response.data["error"]["details"]) == set(params)
 
 
+def test_repeated_filters_are_rejected_instead_of_using_one_value(
+    api_client, directory
+):
+    api_client.force_authenticate(user=directory.essos_admin)
+    response = api_client.get(f"{URL}?role=country_admin&role=country_officer")
+
+    assert response.status_code == 400
+    assert response.data["error"]["details"] == {"role": ["Send this parameter once."]}
+
+
 def directory_sql(api_client, user, **params):
     # A fresh instance so each request loads permissions the same way.
     api_client.force_authenticate(user=User.objects.get(pk=user.pk))

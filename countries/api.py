@@ -1,7 +1,7 @@
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.generics import ListAPIView, RetrieveAPIView
 
-from core.api import PAGINATION_QUERY_PARAMS, reject_unknown_query_params
+from core.api import PAGINATION_QUERY_PARAMS, validate_query_params
 from core.api_schema import APIErrorSerializer
 
 from .models import Country
@@ -32,7 +32,7 @@ class CountryListView(ScopedCountryQueryset, ListAPIView):
     serializer_class = CountryListSerializer
 
     def filter_queryset(self, queryset):
-        reject_unknown_query_params(self.request.query_params, PAGINATION_QUERY_PARAMS)
+        validate_query_params(self.request.query_params, PAGINATION_QUERY_PARAMS)
         return queryset
 
 
