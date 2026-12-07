@@ -3,7 +3,11 @@ from datetime import timedelta
 import pytest
 from django.urls import reverse
 from django.utils import timezone
-from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from accounts.models import CountryMembership, User
@@ -194,6 +198,68 @@ def test_obtain_and_refresh_share_one_budget_per_client_ip(api_client, make_user
         assert int(response["Retry-After"]) > 0
     # Another client address has its own budget.
     assert refresh(api_client, token, REMOTE_ADDR="192.0.2.40").status_code == 200
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("use", [refresh, revoke], ids=["refresh", "sign-out"])
+def test_a_refresh_token_waiting_for_another_request_sees_it_spent(
+    api_client, make_user, run_during_row_lock, use
+):
+    make_user("officer")
+    token = obtain(api_client, "officer").data["refresh"]
+    outstanding = OutstandingToken.objects.get(jti=RefreshToken(token)["jti"])
+
+    # While this request waits for the token's row, another use of the same
+    # token commits and blacklists it.
+    response = run_during_row_lock(
+        outstanding,
+        lambda: use(APIClient(), token),
+        lambda: BlacklistedToken.objects.create(token=outstanding),
+    )
+
+    assert response.status_code == 401
+    assert response.data["error"]["code"] == "token_not_valid"
+    assert BlacklistedToken.objects.count() == 1
+    assert OutstandingToken.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_refreshes_of_one_token_issue_one_new_pair(
+    api_client, make_user, race
+):
+    make_user("officer")
+    token = obtain(api_client, "officer").data["refresh"]
+
+    responses = race(*(lambda: refresh(APIClient(), token) for _ in range(2)))
+
+    assert sorted(response.status_code for response in responses) == [200, 401]
+    winner = next(response for response in responses if response.status_code == 200)
+    loser = next(response for response in responses if response.status_code == 401)
+    assert loser.data["error"]["code"] == "token_not_valid"
+    # Only the winner's new token was issued, and it works once.
+    assert OutstandingToken.objects.count() == 2
+    assert BlacklistedToken.objects.count() == 1
+    assert refresh(api_client, winner.data["refresh"]).status_code == 200
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sign_out_and_a_refresh_of_one_token_cannot_both_succeed(
+    api_client, make_user, race
+):
+    make_user("officer")
+    token = obtain(api_client, "officer").data["refresh"]
+
+    signed_out, refreshed = race(
+        lambda: revoke(APIClient(), token), lambda: refresh(APIClient(), token)
+    )
+
+    assert sorted([signed_out.status_code, refreshed.status_code]) == [200, 401]
+    assert BlacklistedToken.objects.count() == 1
+    if refreshed.status_code == 200:
+        # The refresh came first, so the token it issued is the live one.
+        assert OutstandingToken.objects.count() == 2
+    else:
+        assert OutstandingToken.objects.count() == 1
 
 
 def test_admin_offers_no_page_that_shows_refresh_tokens(client):

@@ -27,6 +27,7 @@ from .serializers import (
     DirectoryFiltersSerializer,
     DirectoryMembershipSerializer,
     DirectoryUserSerializer,
+    TokenBlacklistSerializer,
     TokenRefreshSerializer,
 )
 from .services import set_officer_membership_active
@@ -93,6 +94,7 @@ class TokenRefreshPairView(RouteThrottleMixin, TokenRefreshView):
     )
 )
 class TokenRevokeView(RouteThrottleMixin, TokenBlacklistView):
+    serializer_class = TokenBlacklistSerializer
     route_throttle_classes = (AuthRateThrottle,)
 
 

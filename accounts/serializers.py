@@ -1,8 +1,14 @@
+from django.db import transaction
 from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import (
+    TokenBlacklistSerializer as BaseTokenBlacklistSerializer,
+)
+from rest_framework_simplejwt.serializers import (
     TokenRefreshSerializer as BaseTokenRefreshSerializer,
 )
+from rest_framework_simplejwt.settings import api_settings
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 
 from countries.serializers import CountryIdentitySerializer
 
@@ -60,7 +66,27 @@ class DirectoryFiltersSerializer(serializers.Serializer):
     )
 
 
-class TokenRefreshSerializer(BaseTokenRefreshSerializer):
+class SpendOnceMixin:
+    """Let only one request at a time use a given refresh token.
+
+    Simple JWT checks the blacklist and adds the token to it in separate
+    queries, so two requests carrying the same token could both pass the check
+    and both receive a new pair. Each request first locks the token's
+    outstanding row. A second request waits for the lock, then the blacklist
+    check repeated under it sees the first request's entry and refuses.
+    """
+
+    def validate(self, attrs):
+        # Verify the signature, expiry and blacklist before locking anything.
+        token = self.token_class(attrs["refresh"])
+        with transaction.atomic():
+            OutstandingToken.objects.select_for_update().filter(
+                jti=token[api_settings.JTI_CLAIM]
+            ).first()
+            return super().validate(attrs)
+
+
+class TokenRefreshSerializer(SpendOnceMixin, BaseTokenRefreshSerializer):
     """Refuse a deleted account's token exactly like an inactive account's."""
 
     def validate(self, attrs):
@@ -70,3 +96,7 @@ class TokenRefreshSerializer(BaseTokenRefreshSerializer):
             raise AuthenticationFailed(
                 self.error_messages["no_active_account"], "no_active_account"
             ) from error
+
+
+class TokenBlacklistSerializer(SpendOnceMixin, BaseTokenBlacklistSerializer):
+    """Sign out under the same lock, so a refresh cannot run at the same time."""

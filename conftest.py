@@ -1,6 +1,6 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Barrier, Event
 from unittest.mock import patch
 
 import pytest
@@ -120,6 +120,32 @@ def run_during_row_lock():
                 assert waiting.wait(5), f"Expected a lock on {model._meta.label}."
                 before_commit()
             return result.result(timeout=10)
+
+    return run
+
+
+@pytest.fixture
+def race():
+    """Start calls at the same moment, each on its own database connection.
+
+    Returns each call's result in the order given.
+    """
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires PostgreSQL row locks.")
+
+    def run(*calls):
+        start = Barrier(len(calls))
+
+        def worker(call):
+            try:
+                start.wait(timeout=5)
+                return call()
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=len(calls)) as executor:
+            futures = [executor.submit(worker, call) for call in calls]
+            return [future.result(timeout=15) for future in futures]
 
     return run
 
