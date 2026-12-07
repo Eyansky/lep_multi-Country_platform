@@ -1,4 +1,5 @@
 from django.contrib.auth.models import AbstractUser
+from django.db import models
 
 
 class User(AbstractUser):
@@ -8,3 +9,53 @@ class User(AbstractUser):
     evolve without a later swap. Business authority does not live here: it
     comes from HQ permissions and country memberships added in later phases.
     """
+
+    class Meta(AbstractUser.Meta):
+        permissions = [("provision_platform", "Provision the platform")]
+
+
+class CountryMembership(models.Model):
+    class Role(models.TextChoices):
+        ADMIN = "country_admin", "Country administrator"
+        OFFICER = "country_officer", "Country officer"
+
+    user = models.ForeignKey(User, related_name="memberships", on_delete=models.CASCADE)
+    country = models.ForeignKey(
+        "countries.Country", related_name="memberships", on_delete=models.PROTECT
+    )
+    role = models.CharField(max_length=20, choices=Role)
+    is_active = models.BooleanField("Active", default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "country"), name="one_membership_per_user_country"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(role__in=("country_admin", "country_officer")),
+                name="valid_country_membership_role",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user} · {self.country}"
+
+
+class MembershipChange(models.Model):
+    """A record of an operator's successful change to a country assignment."""
+
+    actor = models.ForeignKey(User, related_name="+", on_delete=models.PROTECT)
+    membership = models.ForeignKey(
+        CountryMembership, related_name="changes", on_delete=models.PROTECT
+    )
+    previous_role = models.CharField(
+        max_length=20, choices=CountryMembership.Role, blank=True
+    )
+    previous_active = models.BooleanField(null=True)
+    role = models.CharField(max_length=20, choices=CountryMembership.Role)
+    is_active = models.BooleanField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.membership} · {self.get_role_display()}"
