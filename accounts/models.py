@@ -40,6 +40,12 @@ class CountryMembership(models.Model):
                 name="valid_country_membership_role",
             ),
         ]
+        indexes = [
+            # A country's administrators or officers, as the directory filters
+            # them. A user's own memberships are few, so the user foreign-key
+            # index already serves the per-request access check.
+            models.Index(fields=("country", "role"), name="mem_country_role_idx"),
+        ]
 
     def __str__(self):
         return f"{self.user} · {self.country}"
