@@ -119,8 +119,12 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=10),
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
+    "ACCESS_TOKEN_LIFETIME": timedelta(
+        minutes=env.get_positive_int(os.environ, "JWT_ACCESS_MINUTES", 10)
+    ),
+    "REFRESH_TOKEN_LIFETIME": timedelta(
+        days=env.get_positive_int(os.environ, "JWT_REFRESH_DAYS", 1)
+    ),
 }
 
 SPECTACULAR_SETTINGS = {

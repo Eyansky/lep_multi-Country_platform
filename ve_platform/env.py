@@ -52,6 +52,18 @@ def get_bool(environ: Mapping[str, str], name: str, default: bool) -> bool:
     raise ImproperlyConfigured(f"{name} must be a boolean, got {environ[name]!r}")
 
 
+def get_positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
+    """Parse a whole number of at least 1, failing closed on anything else."""
+    if name not in environ:
+        return default
+    raw = environ[name].strip()
+    if not (raw.isascii() and raw.isdigit()) or int(raw) < 1:
+        raise ImproperlyConfigured(
+            f"{name} must be a whole number of at least 1, got {environ[name]!r}"
+        )
+    return int(raw)
+
+
 def get_list(environ: Mapping[str, str], name: str, default: str) -> list[str]:
     """Parse a comma-separated list, dropping blank entries."""
     raw = environ.get(name, default)

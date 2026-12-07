@@ -67,6 +67,15 @@ class TestScalars:
         with pytest.raises(ImproperlyConfigured, match="FLAG must be a boolean"):
             env.get_bool({"FLAG": raw}, "FLAG", default=True)
 
+    def test_get_positive_int_uses_value_or_default(self):
+        assert env.get_positive_int({"MINUTES": " 15 "}, "MINUTES", 10) == 15
+        assert env.get_positive_int({}, "MINUTES", 10) == 10
+
+    @pytest.mark.parametrize("raw", ["", "0", "-5", "1.5", "ten", "²"])
+    def test_get_positive_int_rejects_other_values(self, raw):
+        with pytest.raises(ImproperlyConfigured, match="MINUTES must be a whole"):
+            env.get_positive_int({"MINUTES": raw}, "MINUTES", 10)
+
     def test_get_list_strips_and_drops_blank_entries(self):
         environ = {"HOSTS": " a.example , ,b.example,"}
         assert env.get_list(environ, "HOSTS", "") == ["a.example", "b.example"]
