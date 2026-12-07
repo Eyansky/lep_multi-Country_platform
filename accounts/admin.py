@@ -7,6 +7,10 @@ from django.db import router, transaction
 from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.translation import ngettext
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 
 from core.admin import apply_to_selected
 from core.exceptions import InvalidTransition
@@ -242,3 +246,9 @@ class MembershipDirectoryAdmin(CountryScopedAdmin, admin.ModelAdmin):
     )
     def reactivate_selected(self, request, queryset):
         self.change_officer_status(request, queryset, is_active=True)
+
+
+# These pages would display raw refresh tokens. Access is withdrawn by
+# deactivating the account or suspending a membership instead.
+admin.site.unregister(OutstandingToken)
+admin.site.unregister(BlacklistedToken)

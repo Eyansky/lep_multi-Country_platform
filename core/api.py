@@ -7,7 +7,7 @@ from rest_framework import exceptions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission
 from rest_framework.settings import api_settings
-from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
+from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 from rest_framework.views import exception_handler
 from rest_framework_simplejwt.exceptions import InvalidToken
 
@@ -30,7 +30,7 @@ ERROR_MESSAGES = {
     "validation_error": "The request contains invalid data.",
     "bad_request": "The request could not be parsed.",
     "not_authenticated": "Authentication credentials were not provided.",
-    "token_not_valid": "The access token is invalid or expired.",
+    "token_not_valid": "The token is invalid or expired.",
     "authentication_failed": "Valid authentication credentials are required.",
     "csrf_failed": "CSRF verification failed. Send the csrftoken value as X-CSRFToken.",
     "permission_denied": "You do not have permission to perform this action.",
@@ -102,8 +102,20 @@ def domain_errors():
         raise exceptions.ValidationError(details) from error
 
 
-class TokenObtainRateThrottle(AnonRateThrottle):
+class AuthRateThrottle(SimpleRateThrottle):
+    """One budget per client IP, shared by every token route.
+
+    Unlike the anonymous throttle it also counts requests that carry
+    credentials, so a bearer header cannot step around the budget.
+    """
+
     scope = "auth"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": self.get_ident(request),
+        }
 
 
 class RecordWriteRateThrottle(UserRateThrottle):

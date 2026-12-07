@@ -7,11 +7,11 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from core.api import (
     PAGINATION_QUERY_PARAMS,
-    TokenObtainRateThrottle,
+    AuthRateThrottle,
     domain_errors,
     validate_query_params,
 )
@@ -23,6 +23,7 @@ from .serializers import (
     DirectoryFiltersSerializer,
     DirectoryMembershipSerializer,
     DirectoryUserSerializer,
+    TokenRefreshSerializer,
 )
 from .services import set_officer_membership_active
 
@@ -47,7 +48,28 @@ MEMBERSHIP_FILTERS = {
     )
 )
 class TokenObtainView(TokenObtainPairView):
-    throttle_classes = [AnonRateThrottle, TokenObtainRateThrottle]
+    throttle_classes = [AnonRateThrottle, AuthRateThrottle]
+
+
+@extend_schema_view(
+    post=extend_schema(
+        summary="Refresh a token pair",
+        description=(
+            "Exchange a refresh token for a new access token and a new refresh "
+            "token. The refresh token sent is blacklisted and cannot be used "
+            "again. An inactive or removed account receives 401."
+        ),
+        responses={
+            200: TokenRefreshSerializer,
+            400: APIErrorSerializer,
+            401: APIErrorSerializer,
+            429: APIErrorSerializer,
+        },
+    )
+)
+class TokenRefreshPairView(TokenRefreshView):
+    serializer_class = TokenRefreshSerializer
+    throttle_classes = [AnonRateThrottle, AuthRateThrottle]
 
 
 class CanViewDirectory(BasePermission):

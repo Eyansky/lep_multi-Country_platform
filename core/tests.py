@@ -303,6 +303,7 @@ def test_openapi_exposes_current_routes_and_separates_record_input_from_output(
     schema = response.json()
     assert {path: set(methods) for path, methods in schema["paths"].items()} == {
         "/api/v1/auth/token/": {"post"},
+        "/api/v1/auth/token/refresh/": {"post"},
         "/api/v1/countries/": {"get"},
         "/api/v1/countries/{id}/": {"get"},
         "/api/v1/countries/{id}/dashboard/": {"get"},

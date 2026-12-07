@@ -1,0 +1,148 @@
+from datetime import timedelta
+
+import pytest
+from django.urls import reverse
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
+
+from accounts.models import CountryMembership, User
+
+Role = CountryMembership.Role
+pytestmark = pytest.mark.django_db
+PASSWORD = "example-password"
+OBTAIN = reverse("api_v1:token-obtain")
+REFRESH = reverse("api_v1:token-refresh")
+COUNTRIES = reverse("api_v1:country-list")
+
+
+def obtain(api_client, username, **extra):
+    return api_client.post(
+        OBTAIN, {"username": username, "password": PASSWORD}, format="json", **extra
+    )
+
+
+def refresh(api_client, token, **extra):
+    return api_client.post(REFRESH, {"refresh": token}, format="json", **extra)
+
+
+def bearer(access):
+    return {"HTTP_AUTHORIZATION": f"Bearer {access}"}
+
+
+def test_refresh_rotates_the_pair_and_blacklists_the_token_used(api_client, make_user):
+    user = make_user("officer")
+    first = obtain(api_client, user.username).data
+
+    response = refresh(api_client, first["refresh"])
+
+    assert response.status_code == 200
+    assert set(response.data) == {"access", "refresh"}
+    rotated = RefreshToken(response.data["refresh"])
+    access = AccessToken(response.data["access"])
+    assert rotated["jti"] != RefreshToken(first["refresh"], verify=False)["jti"]
+    assert rotated["user_id"] == access["user_id"] == str(user.pk)
+    assert rotated["exp"] - rotated["iat"] == timedelta(days=1).total_seconds()
+    assert access["exp"] - access["iat"] <= timedelta(minutes=10).total_seconds()
+    renewed = bearer(response.data["access"])
+    assert api_client.get(COUNTRIES, **renewed).status_code == 200
+
+    reused = refresh(api_client, first["refresh"])
+
+    assert reused.status_code == 401
+    assert reused["WWW-Authenticate"].startswith("Bearer ")
+    assert reused.data == {
+        "error": {
+            "code": "token_not_valid",
+            "message": "The token is invalid or expired.",
+        }
+    }
+    spent = RefreshToken(first["refresh"], verify=False)["jti"]
+    assert BlacklistedToken.objects.get().token.jti == spent
+    # The rotated token works once, then it is spent too.
+    assert refresh(api_client, response.data["refresh"]).status_code == 200
+    assert refresh(api_client, response.data["refresh"]).status_code == 401
+
+
+def test_inactive_and_removed_accounts_cannot_refresh(api_client, make_user):
+    disabled = make_user("disabled")
+    removed = make_user("removed")
+    disabled_refresh = obtain(api_client, disabled.username).data["refresh"]
+    removed_refresh = obtain(api_client, removed.username).data["refresh"]
+    User.objects.filter(pk=disabled.pk).update(is_active=False)
+    removed.delete()
+
+    responses = [
+        refresh(api_client, disabled_refresh),
+        refresh(api_client, removed_refresh),
+    ]
+
+    for response in responses:
+        assert response.status_code == 401
+        assert response.data == {
+            "error": {
+                "code": "authentication_failed",
+                "message": "Valid authentication credentials are required.",
+            }
+        }
+    assert not BlacklistedToken.objects.exists()
+
+
+def test_existing_and_refreshed_tokens_lose_a_revoked_membership(
+    api_client, make_country, make_user
+):
+    westeros = make_country("WES", "Westeros")
+    essos = make_country("ESS", "Essos")
+    user = make_user("officer", (westeros, Role.OFFICER), (essos, Role.OFFICER))
+    pair = obtain(api_client, user.username).data
+    essos_detail = reverse("api_v1:country-detail", args=[essos.pk])
+    user.memberships.filter(country=essos).update(is_active=False)
+
+    renewed = refresh(api_client, pair["refresh"]).data["access"]
+
+    for access in (pair["access"], renewed):
+        assert api_client.get(essos_detail, **bearer(access)).status_code == 404
+        listed = api_client.get(COUNTRIES, **bearer(access)).data["results"]
+        assert [row["code"] for row in listed] == ["WES"]
+
+
+def test_refresh_errors_use_the_api_envelope(api_client):
+    missing = api_client.post(REFRESH, {}, format="json")
+    malformed = refresh(api_client, "not-a-token")
+    method = api_client.get(REFRESH)
+
+    assert missing.status_code == 400
+    assert missing.data["error"]["code"] == "validation_error"
+    assert set(missing.data["error"]["details"]) == {"refresh"}
+    assert malformed.status_code == 401
+    assert malformed.data["error"]["code"] == "token_not_valid"
+    assert method.status_code == 405
+
+
+def test_obtain_and_refresh_share_one_budget_per_client_ip(api_client, make_user):
+    make_user("officer")
+    token = obtain(api_client, "officer").data["refresh"]
+    for attempt in range(4):
+        if attempt % 2:
+            assert obtain(api_client, "officer").status_code == 200
+        else:
+            response = refresh(api_client, token)
+            assert response.status_code == 200
+            token = response.data["refresh"]
+
+    for response in (refresh(api_client, token), obtain(api_client, "officer")):
+        assert response.status_code == 429
+        assert response.data["error"]["code"] == "throttled"
+        assert int(response["Retry-After"]) > 0
+    # Another client address has its own budget.
+    assert refresh(api_client, token, REMOTE_ADDR="192.0.2.40").status_code == 200
+
+
+def test_admin_offers_no_page_that_shows_refresh_tokens(client):
+    client.force_login(User.objects.create_superuser("operator"))
+
+    index = client.get(reverse("admin:index"))
+
+    assert index.status_code == 200
+    assert b"token_blacklist" not in index.content
+    for path in ("outstandingtoken", "blacklistedtoken"):
+        assert client.get(f"/admin/token_blacklist/{path}/").status_code == 404

@@ -149,7 +149,7 @@ def test_country_api_rejects_expired_access_tokens(api_client):
     assert response.status_code == 401
     assert response.data["error"] == {
         "code": "token_not_valid",
-        "message": "The access token is invalid or expired.",
+        "message": "The token is invalid or expired.",
     }
 
 
