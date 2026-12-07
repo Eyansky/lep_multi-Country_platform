@@ -1,4 +1,5 @@
 import pytest
+from django.contrib.admin.models import LogEntry
 from django.contrib.auth.models import Group
 from django.contrib.messages import get_messages
 from django.test import Client
@@ -94,6 +95,9 @@ def test_changelist_action_reviews_pending_records_and_skips_the_rest(
     assert sorted(
         AuditEvent.objects.values_list("object_id", "actor__username")
     ) == sorted((record.pk, "wes-admin") for record in selected[:2])
+    assert sorted(
+        LogEntry.objects.values_list("object_id", "change_message")
+    ) == sorted((str(record.pk), verb) for record in selected[:2])
 
 
 def test_action_messages_report_only_what_happened(client, setup):
@@ -175,8 +179,13 @@ def test_change_page_approves_with_a_note_and_refuses_a_second_review(client, se
         "record.approved",
         "Visit confirmed.",
     )
-    # Opening the change page shows the message and no longer offers review.
-    assertNotContains(client.get(approved["Location"]), "review-form")
+    # The change page now shows the note and no longer offers review.
+    page = client.get(approved["Location"])
+    assertNotContains(page, "review-form")
+    assertContains(page, '<div class="readonly">Visit confirmed.</div>', html=True)
+    history = client.get(url("history", record))
+    assertContains(history, "Approved")
+    assertContains(history, "wes-admin")
 
     again = client.post(url("reject", record), {"note": ""})
     assert again.status_code == 302
@@ -222,3 +231,19 @@ def test_review_posts_require_csrf(setup):
 
     assert client.post(url("approve", setup["first"])).status_code == 403
     assert statuses(setup["first"]) == [Status.PENDING]
+
+
+def test_review_note_row_is_empty_until_a_note_is_given(client, setup):
+    client.force_login(setup["admin"])
+    record = setup["first"]
+    assertContains(
+        client.get(url("change", record)),
+        '<div class="readonly">Not reviewed yet</div>',
+        html=True,
+    )
+
+    client.post(url("reject", record), {"note": ""})
+
+    page = client.get(url("change", record))
+    assertContains(page, "<label>Review note:</label>", html=True)
+    assertContains(page, '<div class="readonly">No note</div>', html=True)

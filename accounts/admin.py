@@ -226,6 +226,7 @@ class MembershipDirectoryAdmin(CountryScopedAdmin, admin.ModelAdmin):
             ),
             done_message=changed,
             skipped_message=skipped,
+            change_message=verb,
         )
 
     @admin.action(

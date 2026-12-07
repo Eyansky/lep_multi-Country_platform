@@ -1,4 +1,5 @@
 import pytest
+from django.contrib.admin.models import LogEntry
 from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
@@ -75,6 +76,14 @@ def test_administrator_suspends_and_reactivates_officers_from_the_changelist(
         ("membership.suspended", "wes-admin"),
         ("membership.reactivated", "wes-admin"),
     ]
+    assert list(
+        LogEntry.objects.order_by("pk").values_list("object_id", "change_message")
+    ) == [(str(officer.pk), "Suspended"), (str(officer.pk), "Reactivated")]
+    history = client.get(
+        reverse("admin:accounts_countrymembership_history", args=[officer.pk])
+    )
+    assert history.status_code == 200
+    assert b"Suspended" in history.content
 
 
 def test_already_active_officers_are_reported_as_skipped(client, team):

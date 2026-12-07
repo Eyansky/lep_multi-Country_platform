@@ -13,9 +13,10 @@ from countries.admin_access import CountryScopedAdmin
 from countries.policy import visible_countries, writable_countries
 
 from .forms import ReferenceDataForm, RegistrationCountryForm, RegistrationForm
-from .models import BeneficiaryRecord, District, Program
+from .models import AuditEvent, BeneficiaryRecord, District, Program
 from .services import (
     REVIEW_NOTE_MAX_LENGTH,
+    REVIEW_OUTCOMES,
     ReviewDecision,
     register,
     review_record,
@@ -89,6 +90,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
         "registered_by",
         "reviewed_by_username",
         "reviewed_at",
+        "review_note",
         "is_imported",
     )
 
@@ -118,6 +120,24 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
     @admin.display(description="Reviewed by")
     def reviewed_by_username(self, record):
         return record.reviewed_by and record.reviewed_by.get_username()
+
+    @admin.display(description="Review note")
+    def review_note(self, record):
+        if record.reviewed_at is None:
+            return "Not reviewed yet"
+        # The note is kept with the review's audit event, not on the record.
+        metadata = (
+            AuditEvent.objects.filter(
+                country_id=record.country_id,
+                object_type="beneficiary_record",
+                object_id=record.pk,
+                action__in=[action for _, action in REVIEW_OUTCOMES.values()],
+            )
+            .order_by("-pk")
+            .values_list("metadata", flat=True)
+            .first()
+        )
+        return (metadata or {}).get("note") or "No note"
 
     def has_module_permission(self, request):
         return (
@@ -240,6 +260,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
             ),
             done_message=reviewed,
             skipped_message=skipped,
+            change_message=decision.label,
         )
 
     @admin.action(
@@ -296,6 +317,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
             for message in error.messages:
                 self.message_user(request, message, messages.ERROR)
         else:
+            self.log_change(request, record, decision.label)
             self.message_user(request, f"{decision.label} {record}.", messages.SUCCESS)
         return HttpResponseRedirect(change_url)
 
