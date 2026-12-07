@@ -45,6 +45,11 @@ def scope_country_rows(user, queryset, *, country_field="country"):
     return queryset.filter(**{f"{country_field}__in": visible_countries(user)})
 
 
+def can_view_directory(user):
+    """HQ and active local administrators may read the business directory."""
+    return is_hq(user) or writable_countries(user, administrator=True).exists()
+
+
 def directory_memberships(user):
     if is_hq(user):
         return scope_country_rows(user, CountryMembership.objects.all())

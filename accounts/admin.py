@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils.html import format_html
 
 from countries.admin_access import CountryScopedAdmin
-from countries.policy import directory_memberships, is_hq, writable_countries
+from countries.policy import can_view_directory, directory_memberships
 
 from .access import is_operator, provisionable_accounts, read_only_hq_groups
 from .admin_access import OperatorOnlyAdmin
@@ -169,8 +169,7 @@ class MembershipDirectoryAdmin(CountryScopedAdmin, admin.ModelAdmin):
 
     def has_view_permission(self, request, obj=None):
         if obj is None:
-            return super().has_view_permission(request) and (
-                is_hq(request.user)
-                or writable_countries(request.user, administrator=True).exists()
+            return super().has_view_permission(request) and can_view_directory(
+                request.user
             )
         return super().has_view_permission(request, obj)

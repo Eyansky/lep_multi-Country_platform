@@ -16,6 +16,7 @@ from .apps import HQ_GROUP, HQ_PERMISSION_CODENAME
 from .models import Country, CountryConfig
 from .policy import (
     active_memberships,
+    can_view_directory,
     countries_with_roles,
     directory_memberships,
     scope_country_rows,
@@ -217,6 +218,34 @@ class CountryPolicyTests(TestCase):
             dict(countries_with_roles(self.officer).values_list("name", "viewer_role")),
             {"Westeros": Role.OFFICER, "Essos": Role.ADMIN},
         )
+
+    def test_directory_access_needs_hq_or_an_active_local_admin_membership(self):
+        officer_only = User.objects.create_user("officer-only", is_staff=True)
+        CountryMembership.objects.create(
+            user=officer_only, country=self.wes, role=Role.OFFICER
+        )
+        unusable_admin = User.objects.create_user("unusable-admin", is_staff=True)
+        for country, active in (
+            (self.ult, False),
+            (self.dis, True),
+            (self.mis, True),
+            (self.inv, True),
+        ):
+            CountryMembership.objects.create(
+                user=unusable_admin, country=country, role=Role.ADMIN, is_active=active
+            )
+
+        for user, allowed in (
+            (self.hq, True),
+            (self.officer, True),
+            (officer_only, False),
+            (unusable_admin, False),
+            (self.no_role, False),
+            (self.inactive_user, False),
+            (AnonymousUser(), False),
+        ):
+            with self.subTest(user=user):
+                self.assertIs(can_view_directory(user), allowed)
 
     def test_hq_is_read_only_even_with_local_membership(self):
         self.assertCountEqual(
