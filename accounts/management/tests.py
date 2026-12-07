@@ -2,14 +2,15 @@ import os
 from io import StringIO
 from unittest.mock import patch
 
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 
 from accounts.models import CountryMembership, MembershipChange, User
-from countries.apps import HQ_GROUP
+from countries.apps import HQ_GROUP, HQ_PERMISSION_CODENAME
 from countries.models import Country, CountryConfig
+from countries.policy import countries_with_roles
 
 Role = CountryMembership.Role
 
@@ -57,6 +58,12 @@ class AccessDemoCommandTests(TestCase):
         self.assertEqual(user.memberships.get(is_active=True).country.code, "WES")
         self.assertEqual(user.memberships.get(is_active=True).role, Role.OFFICER)
         self.assertEqual(MembershipChange.objects.count(), 2)
+        self.assertEqual(
+            list(countries_with_roles(user).values_list("code", "viewer_role")),
+            [("WES", Role.OFFICER)],
+        )
+        self.seed()
+        self.assertEqual(MembershipChange.objects.count(), 2)
 
     def test_seed_generates_password_once(self):
         with patch.dict(os.environ, DEMO_PASSWORD=""):
@@ -90,3 +97,84 @@ class AccessDemoCommandTests(TestCase):
         with self.assertRaises(CommandError):
             self.seed()
         self.assertFalse(Country.objects.exists())
+
+    def test_seed_refuses_direct_or_indirect_hq_grants_without_changing_the_account(
+        self,
+    ):
+        user = User.objects.create_user(
+            "demo_user", is_staff=True, password="fixture-existing-pass"
+        )
+        canonical = Group.objects.get(name=HQ_GROUP)
+        grant = canonical.permissions.get(codename=HQ_PERMISSION_CODENAME)
+        competing = Group.objects.create(name="Other HQ grant")
+        competing.permissions.add(grant)
+        essos = Country.objects.create(code="ESS", name="Essos", is_active=True)
+        CountryConfig.objects.create(country=essos)
+        existing = CountryMembership.objects.create(
+            user=user, country=essos, role=Role.ADMIN
+        )
+        user.groups.add(canonical)
+        user.user_permissions.add(grant)
+        with self.assertRaisesMessage(CommandError, "no direct permissions"):
+            self.seed()
+        self.assertQuerySetEqual(user.user_permissions.all(), [grant])
+        self.assertQuerySetEqual(user.groups.all(), [canonical])
+
+        user.user_permissions.remove(grant)
+        user.groups.add(competing)
+        with self.assertRaisesMessage(CommandError, "no direct permissions"):
+            self.seed()
+        self.assertCountEqual(user.groups.all(), [canonical, competing])
+        self.assertTrue(user.check_password("fixture-existing-pass"))
+        self.assertQuerySetEqual(Country.objects.all(), [essos])
+        existing.refresh_from_db()
+        self.assertEqual(existing.role, Role.ADMIN)
+        self.assertTrue(existing.is_active)
+        self.assertFalse(MembershipChange.objects.exists())
+
+    def test_seed_fails_cleanly_when_hq_group_is_missing_or_has_extra_permissions(self):
+        group = Group.objects.get(name=HQ_GROUP)
+        other = Permission.objects.get(
+            codename="provision_platform", content_type__app_label="accounts"
+        )
+        group.permissions.add(other)
+        with self.assertRaisesMessage(CommandError, "Set up LEP Administrators"):
+            self.seed()
+        group.delete()
+        with self.assertRaisesMessage(CommandError, "Set up LEP Administrators"):
+            self.seed()
+        self.assertFalse(User.objects.filter(username="demo_user").exists())
+        self.assertFalse(Country.objects.exists())
+        self.assertFalse(MembershipChange.objects.exists())
+
+    def test_seed_rolls_back_every_change_when_final_effective_access_differs(self):
+        user = User.objects.create_user(
+            "demo_user", is_staff=True, password="fixture-existing-pass"
+        )
+        group = Group.objects.get(name=HQ_GROUP)
+        user.groups.add(group)
+        essos = Country.objects.create(code="ESS", name="Essos", is_active=True)
+        CountryConfig.objects.create(country=essos)
+        membership = CountryMembership.objects.create(
+            user=user, country=essos, role=Role.ADMIN
+        )
+        output = StringIO()
+
+        with patch(
+            "accounts.management.commands.seed_access_demo.countries_with_roles",
+            return_value=countries_with_roles(user).none(),
+        ):
+            with self.assertRaisesMessage(
+                CommandError, "Could not restore Westeros-only officer access"
+            ):
+                call_command(
+                    "seed_access_demo", operator=self.operator.username, stdout=output
+                )
+
+        self.assertEqual(output.getvalue(), "")
+        self.assertQuerySetEqual(Country.objects.all(), [essos])
+        self.assertQuerySetEqual(user.groups.all(), [group])
+        self.assertQuerySetEqual(user.memberships.all(), [membership])
+        membership.refresh_from_db()
+        self.assertTrue(membership.is_active)
+        self.assertFalse(MembershipChange.objects.exists())

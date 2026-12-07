@@ -91,9 +91,10 @@ Countries share a PostgreSQL schema. Each country assignment links one user to o
 | LEP administrator | Reads all active, configured countries and their memberships. HQ access takes precedence over local roles. |
 | Country administrator | Reads assigned countries and membership rows in countries they administer. |
 | Country officer | Reads assigned countries. |
-| Platform operator | Provisions countries and accounts, changes passwords, manages groups, and edits country assignments. Use a local superuser for the walkthrough, or grant the explicit `accounts.provision_platform` permission to trusted staff. |
+| Delegated platform operator | Provisions countries and ordinary accounts, changes ordinary account passwords, and edits country assignments. Can add or remove the read-only LEP Administrators group. Grant trusted staff the explicit `accounts.provision_platform` permission. |
+| Superuser | Has full provisioning access, including privileged accounts, the group editor, and direct grants. Use a local superuser for the walkthrough. |
 
-Django uses staff status to admit users to the admin site. The country policy determines which data they can see. The general user, group, country and configuration editors are reserved for operators. For a country outside your scope, the admin uses its standard object-not-found redirect. An operator can create a country and set its workflow and flags on the same form. The country is saved inactive until its configuration is saved, in the same transaction. Each country assignment change records the operator, the previous role and activity, and the resulting values.
+Django uses staff status to admit users to the admin site. The country policy determines which data they can see. A delegated operator can manage an account with no direct permissions, with either the dedicated HQ group or no group assignments. The HQ group is available to delegated operators when it grants only the country read permission. For a country outside your scope, the admin uses its standard object-not-found redirect. An operator can create a country and set its workflow and flags on the same form. The country is saved inactive until its configuration is saved, in the same transaction. Each country assignment change records the operator, the previous role and activity, and the resulting values.
 
 ### Walk through role changes with one session
 
@@ -103,7 +104,7 @@ After migrations, create a local superuser if you need one. Run the following wi
 python manage.py seed_access_demo --operator <operator-username>
 ```
 
-The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores the starting assignment and preserves the password.
+The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores Westeros-only officer access and preserves the password. If the account has a direct grant or belongs to an unexpected group, the command stops before changing its access. A superuser can review those grants in Django admin.
 
 Open **Admin → Users → demo_user** as the operator. In a separate browser profile, sign in to Django admin once as `demo_user`. Keep that session open. Save each change on the user form, then refresh **Assigned countries** and the site's **Country access** page in the second profile.
 
