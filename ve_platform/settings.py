@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "accounts",
     "countries",
     "records",
+    "reporting",
 ]
 
 MIDDLEWARE = [
