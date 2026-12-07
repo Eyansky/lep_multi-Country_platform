@@ -52,16 +52,33 @@ def get_bool(environ: Mapping[str, str], name: str, default: bool) -> bool:
     raise ImproperlyConfigured(f"{name} must be a boolean, got {environ[name]!r}")
 
 
-def get_positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
-    """Parse a whole number of at least 1, failing closed on anything else."""
+def get_int(
+    environ: Mapping[str, str], name: str, default: int, *, minimum: int
+) -> int:
+    """Parse a whole number of at least ``minimum``, failing closed otherwise."""
     if name not in environ:
         return default
     raw = environ[name].strip()
-    if not (raw.isascii() and raw.isdigit()) or int(raw) < 1:
+    if not (raw.isascii() and raw.isdigit()) or int(raw) < minimum:
         raise ImproperlyConfigured(
-            f"{name} must be a whole number of at least 1, got {environ[name]!r}"
+            f"{name} must be a whole number of at least {minimum}, "
+            f"got {environ[name]!r}"
         )
     return int(raw)
+
+
+def get_positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
+    return get_int(environ, name, default, minimum=1)
+
+
+def proxy_ssl_header(trusted_proxy_count: int) -> tuple[str, str] | None:
+    """Believe X-Forwarded-Proto only behind a proxy that sets it.
+
+    A client could otherwise claim HTTPS over a plain connection.
+    """
+    if trusted_proxy_count:
+        return ("HTTP_X_FORWARDED_PROTO", "https")
+    return None
 
 
 def get_list(environ: Mapping[str, str], name: str, default: str) -> list[str]:

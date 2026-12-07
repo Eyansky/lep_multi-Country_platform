@@ -76,6 +76,18 @@ class TestScalars:
         with pytest.raises(ImproperlyConfigured, match="MINUTES must be a whole"):
             env.get_positive_int({"MINUTES": raw}, "MINUTES", 10)
 
+    def test_get_int_accepts_its_minimum(self):
+        assert env.get_int({"PROXIES": "0"}, "PROXIES", 1, minimum=0) == 0
+        assert env.get_int({}, "PROXIES", 1, minimum=0) == 1
+        with pytest.raises(ImproperlyConfigured, match="at least 0, got '-1'"):
+            env.get_int({"PROXIES": "-1"}, "PROXIES", 1, minimum=0)
+
+    @pytest.mark.parametrize(
+        ("count", "header"), [(0, None), (2, ("HTTP_X_FORWARDED_PROTO", "https"))]
+    )
+    def test_forwarded_scheme_is_trusted_only_behind_a_proxy(self, count, header):
+        assert env.proxy_ssl_header(count) == header
+
     def test_get_list_strips_and_drops_blank_entries(self):
         environ = {"HOSTS": " a.example , ,b.example,"}
         assert env.get_list(environ, "HOSTS", "") == ["a.example", "b.example"]

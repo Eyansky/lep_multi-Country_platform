@@ -121,3 +121,24 @@ def test_separate_processes_share_one_counter_through_redis():
 
     processes[0].delete(throttle.get_cache_key(request, None))
     assert allowed == [True, True, True, False]
+
+
+@pytest.mark.django_db
+def test_behind_a_trusted_proxy_the_client_address_is_counted(api_client, settings):
+    settings.REST_FRAMEWORK = {**settings.REST_FRAMEWORK, "NUM_PROXIES": 1}
+    url = reverse("api_v1:token-obtain")
+    payload = {"username": "unknown", "password": "example-password"}
+
+    def attempt(client_ip):
+        # The proxy appends the address it saw to the client's own header.
+        forwarded = f"203.0.113.9, {client_ip}"
+        return api_client.post(
+            url, payload, format="json", HTTP_X_FORWARDED_FOR=forwarded
+        )
+
+    for _ in range(5):
+        assert attempt("198.51.100.1").status_code == 401
+    assert_throttled(attempt("198.51.100.1"))
+    # Same proxy, another client: its own budget. The spoofed first entry
+    # is ignored.
+    assert attempt("198.51.100.2").status_code == 401

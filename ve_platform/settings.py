@@ -18,6 +18,11 @@ DEBUG = env.get_bool(os.environ, "DJANGO_DEBUG", default=True)
 API_DOCS_ENABLED = env.get_bool(os.environ, "API_DOCS_ENABLED", default=True)
 ALLOWED_HOSTS = env.get_list(os.environ, "DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
 
+# Forwarding headers are trusted only when a controlled proxy in front of the
+# app sets them. The count is how many such proxies append X-Forwarded-For.
+TRUSTED_PROXY_COUNT = env.get_int(os.environ, "TRUSTED_PROXY_COUNT", 0, minimum=0)
+SECURE_PROXY_SSL_HEADER = env.proxy_ssl_header(TRUSTED_PROXY_COUNT)
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -120,7 +125,8 @@ REST_FRAMEWORK = {
         "records_write": "30/minute",
         "dashboard": "60/minute",
     },
-    "NUM_PROXIES": 0,
+    # Zero: rate limits key on the peer address and ignore X-Forwarded-For.
+    "NUM_PROXIES": TRUSTED_PROXY_COUNT,
     "EXCEPTION_HANDLER": "core.api.api_exception_handler",
 }
 
