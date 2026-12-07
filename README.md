@@ -104,7 +104,7 @@ After migrations, create a local superuser if you need one. Run the following wi
 python manage.py seed_access_demo --operator <operator-username>
 ```
 
-The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores Westeros-only officer access and preserves the password. If the account has a direct grant or belongs to an unexpected group, the command stops before changing its access. A superuser can review those grants in Django admin.
+The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores Westeros-only officer access and preserves the password. An existing account created outside the current demo commands requires explicit adoption. To adopt a confirmed legacy demo account, add `--adopt-demo-user demo_user` once. Direct permissions and unexpected group memberships block adoption.
 
 Open **Admin → Users → demo_user** as the operator. In a separate browser profile, sign in to Django admin once as `demo_user`. Keep that session open. Save each change on the user form, then refresh **Assigned countries** and the site's **Country access** page in the second profile.
 
@@ -130,7 +130,7 @@ Country administrators and officers can open **Admin → Beneficiary records →
 
 The registration service takes the actor from the signed-in request, derives the initial status from the country configuration, and saves one audit event with the record in the same transaction. Verification references are accepted on creation. Record detail shows whether one was provided, and audit metadata contains the initial status. Verification references may repeat because the assessment does not define a person-level uniqueness rule. Beneficiary references are unique per country.
 
-PostgreSQL checks that a record's district and program belong to its country, including writes that bypass the application. The registration service checks the relationship on both PostgreSQL and SQLite. Review actions, reporting, and REST endpoints follow in later phases.
+PostgreSQL checks that a record's district and program belong to its country and prevents country reassignment for all three. The registration service checks the relationships on both PostgreSQL and SQLite. Review actions, reporting, and REST endpoints follow in later phases. [Records schema and integrity decisions](docs/records.md)
 
 ### Seed the operational demo
 
@@ -151,7 +151,9 @@ The command creates three districts and three programs per country. A fresh demo
 | `mixed_role` | Officer in Westeros and administrator in Essos |
 | `demo_user` | Westeros officer at the start of the assignment walkthrough |
 
-Sign in with `DEMO_PASSWORD` or the password printed when the command creates accounts. Rerunning it restores missing fixtures and the `demo_user` starting assignment while preserving existing passwords, live records, and review history. A conflicting live record reference or incompatible country configuration stops the seed without committing partial changes.
+Sign in with `DEMO_PASSWORD` or the password printed when the command creates accounts. Rerunning it restores missing fixtures and the `demo_user` starting assignment while preserving existing passwords, live records, and review history. Reruns also preserve any HQ access revocation for a recognized `lep_admin` account.
+
+To reuse accounts from an earlier demo, verify that each account is dedicated to the demo and repeat `--adopt-demo-user <username>` for each existing account in one run. Both demo commands recognize an adoption after it commits. A name collision without adoption, a conflicting live record reference, or incompatible country configuration stops the seed without committing partial changes.
 
 ## 5. Business context
 
