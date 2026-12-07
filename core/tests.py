@@ -481,3 +481,14 @@ def test_non_api_pages_keep_their_own_cache_policy(client):
 
     assert response.status_code == 200
     assert not response.has_header("Cache-Control")
+
+
+def test_https_redirect_exempts_only_the_health_check(client, settings):
+    settings.SECURE_SSL_REDIRECT = True
+
+    assert client.get(reverse("health")).status_code == 200
+    for path in (reverse("dashboard"), reverse("api_v1:country-list")):
+        response = client.get(path)
+        assert response.status_code == 301
+        assert response["Location"] == f"https://testserver{path}"
+    assert client.get(reverse("dashboard"), secure=True).status_code == 302

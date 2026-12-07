@@ -11,6 +11,8 @@ from pathlib import Path
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
+DEVELOPMENT_SECRET_KEY = "development-only-key-change-before-deployment"
+ONE_YEAR = 365 * 24 * 60 * 60
 TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 
@@ -117,4 +119,38 @@ def cache_config(environ: Mapping[str, str]) -> dict:
         "KEY_PREFIX": "lep",
         # Fail fast instead of holding requests when Redis is unreachable.
         "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
+    }
+
+
+def secret_key(environ: Mapping[str, str], debug: bool) -> str:
+    """Return DJANGO_SECRET_KEY; only debug mode may fall back to a known key."""
+    key = environ.get("DJANGO_SECRET_KEY", "").strip()
+    if key:
+        return key
+    if debug:
+        return DEVELOPMENT_SECRET_KEY
+    raise ImproperlyConfigured("Set DJANGO_SECRET_KEY when DJANGO_DEBUG is off.")
+
+
+def security_settings(environ: Mapping[str, str], debug: bool) -> dict:
+    """HTTPS and cookie settings: on by default whenever debug mode is off.
+
+    Redirects and HSTS can be tuned for a staged rollout; secure cookies
+    cannot be turned off outside debug mode.
+    """
+    production = not debug
+    hsts_seconds = get_int(
+        environ,
+        "DJANGO_SECURE_HSTS_SECONDS",
+        ONE_YEAR if production else 0,
+        minimum=0,
+    )
+    return {
+        "SECURE_SSL_REDIRECT": get_bool(
+            environ, "DJANGO_SECURE_SSL_REDIRECT", default=production
+        ),
+        "SECURE_HSTS_SECONDS": hsts_seconds,
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS": hsts_seconds > 0,
+        "SESSION_COOKIE_SECURE": production,
+        "CSRF_COOKIE_SECURE": production,
     }

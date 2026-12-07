@@ -133,3 +133,48 @@ class TestCacheConfig:
         assert config["LOCATION"] == "redis://cache.internal:6379/2"
         assert config["KEY_PREFIX"] == "lep"
         assert config["OPTIONS"]["socket_timeout"] == 2
+
+
+class TestSecretKey:
+    def test_reads_the_configured_key(self):
+        environ = {"DJANGO_SECRET_KEY": " configured "}
+        assert env.secret_key(environ, debug=False) == "configured"
+
+    def test_debug_mode_falls_back_to_the_development_key(self):
+        assert env.secret_key({}, debug=True) == env.DEVELOPMENT_SECRET_KEY
+
+    @pytest.mark.parametrize("environ", [{}, {"DJANGO_SECRET_KEY": "  "}])
+    def test_production_requires_a_key(self, environ):
+        with pytest.raises(ImproperlyConfigured, match="Set DJANGO_SECRET_KEY"):
+            env.secret_key(environ, debug=False)
+
+
+class TestSecuritySettings:
+    def test_production_defaults_to_https_only(self):
+        assert env.security_settings({}, debug=False) == {
+            "SECURE_SSL_REDIRECT": True,
+            "SECURE_HSTS_SECONDS": 31_536_000,
+            "SECURE_HSTS_INCLUDE_SUBDOMAINS": True,
+            "SESSION_COOKIE_SECURE": True,
+            "CSRF_COOKIE_SECURE": True,
+        }
+
+    def test_debug_mode_stays_on_plain_http(self):
+        assert env.security_settings({}, debug=True) == {
+            "SECURE_SSL_REDIRECT": False,
+            "SECURE_HSTS_SECONDS": 0,
+            "SECURE_HSTS_INCLUDE_SUBDOMAINS": False,
+            "SESSION_COOKIE_SECURE": False,
+            "CSRF_COOKIE_SECURE": False,
+        }
+
+    def test_redirect_and_hsts_can_be_staged_but_cookies_stay_secure(self):
+        environ = {
+            "DJANGO_SECURE_SSL_REDIRECT": "false",
+            "DJANGO_SECURE_HSTS_SECONDS": "0",
+        }
+        config = env.security_settings(environ, debug=False)
+        assert config["SECURE_SSL_REDIRECT"] is False
+        assert config["SECURE_HSTS_SECONDS"] == 0
+        assert config["SECURE_HSTS_INCLUDE_SUBDOMAINS"] is False
+        assert config["SESSION_COOKIE_SECURE"] is config["CSRF_COOKIE_SECURE"] is True

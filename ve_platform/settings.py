@@ -9,12 +9,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Real environment variables take precedence over values in a local .env file.
 env.load_env_file(BASE_DIR / ".env", os.environ)
 
-SECRET_KEY = env.get_str(
-    os.environ,
-    "DJANGO_SECRET_KEY",
-    "development-only-key-change-before-deployment",
-)
 DEBUG = env.get_bool(os.environ, "DJANGO_DEBUG", default=True)
+SECRET_KEY = env.secret_key(os.environ, DEBUG)
 API_DOCS_ENABLED = env.get_bool(os.environ, "API_DOCS_ENABLED", default=True)
 ALLOWED_HOSTS = env.get_list(os.environ, "DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
 
@@ -22,6 +18,22 @@ ALLOWED_HOSTS = env.get_list(os.environ, "DJANGO_ALLOWED_HOSTS", "127.0.0.1,loca
 # app sets them. The count is how many such proxies append X-Forwarded-For.
 TRUSTED_PROXY_COUNT = env.get_int(os.environ, "TRUSTED_PROXY_COUNT", 0, minimum=0)
 SECURE_PROXY_SSL_HEADER = env.proxy_ssl_header(TRUSTED_PROXY_COUNT)
+
+# HTTPS and cookies. With debug off, HTTP redirects to HTTPS, HSTS is sent
+# and session and CSRF cookies travel over HTTPS only.
+_security = env.security_settings(os.environ, DEBUG)
+SECURE_SSL_REDIRECT = _security["SECURE_SSL_REDIRECT"]
+SECURE_HSTS_SECONDS = _security["SECURE_HSTS_SECONDS"]
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _security["SECURE_HSTS_INCLUDE_SUBDOMAINS"]
+SESSION_COOKIE_SECURE = _security["SESSION_COOKIE_SECURE"]
+CSRF_COOKIE_SECURE = _security["CSRF_COOKIE_SECURE"]
+# A load balancer may probe the health check over plain HTTP.
+SECURE_REDIRECT_EXEMPT = [r"^health/$"]
+# Browser origins allowed to send unsafe requests, e.g. https://lep.example.org.
+CSRF_TRUSTED_ORIGINS = env.get_list(os.environ, "CSRF_TRUSTED_ORIGINS", "")
+# HSTS preloading commits the domain to browser lists and is hard to undo.
+# It is a deliberate opt-in outside this application.
+SILENCED_SYSTEM_CHECKS = ["security.W021"]
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -158,5 +170,10 @@ SPECTACULAR_SETTINGS = {
     },
 }
 
-# Production security settings are intentionally not fully configured.
-# Document and implement appropriate settings for your deployment proposal.
+# Errors logged by the API (core.api) and Django reach the process output.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "root": {"handlers": ["console"], "level": "WARNING"},
+}

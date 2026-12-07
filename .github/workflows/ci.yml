@@ -51,6 +51,13 @@ jobs:
         run: python manage.py check
       - name: Migrate a fresh PostgreSQL database (and rerun)
         run: python manage.py migrate --noinput && python manage.py migrate --noinput
+      - name: Deployment checks with production values
+        env:
+          DJANGO_DEBUG: "False"
+          DJANGO_ALLOWED_HOSTS: lep.example.org
+        run: |
+          DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
+            python manage.py check --deploy --fail-level WARNING
       - name: Detect missing migrations
         run: python manage.py makemigrations --check --dry-run
       - name: Validate the OpenAPI schema
