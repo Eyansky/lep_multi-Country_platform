@@ -115,7 +115,9 @@ def test_valid_credentials_issue_access_and_refresh_tokens(api_client):
     access = AccessToken(response.data["access"])
     refresh = RefreshToken(response.data["refresh"])
     assert access["user_id"] == refresh["user_id"] == str(user.pk)
-    assert access["exp"] - access["iat"] == timedelta(minutes=10).total_seconds()
+    # Simple JWT dates the access expiry from the pair's issue time, while the
+    # access token's own iat can fall one second later.
+    assert access["exp"] - refresh["iat"] == timedelta(minutes=10).total_seconds()
     assert refresh["exp"] - refresh["iat"] == timedelta(days=1).total_seconds()
 
 
