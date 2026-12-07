@@ -16,6 +16,9 @@ from .models import (
     Program,
 )
 
+DISTRICT_SELECTION_ERROR = "Choose a district in this country."
+PROGRAM_SELECTION_ERROR = "Choose an active program in this country."
+
 
 def _lock_registration_scope(actor, country_id):
     if not actor.is_authenticated or type(country_id) is not int:
@@ -81,7 +84,7 @@ def register(
         else None
     )
     if district is None:
-        raise ValidationError({"district": "Choose a district in this country."})
+        raise ValidationError({"district": DISTRICT_SELECTION_ERROR})
     program = (
         Program.objects.select_for_update()
         .filter(pk=program_id, country=country, is_active=True)
@@ -90,7 +93,7 @@ def register(
         else None
     )
     if program is None:
-        raise ValidationError({"program": "Choose an active program in this country."})
+        raise ValidationError({"program": PROGRAM_SELECTION_ERROR})
 
     if not isinstance(beneficiary_reference, str):
         raise ValidationError(
