@@ -1,4 +1,5 @@
 from django.contrib import admin, messages
+from django.contrib.admin import helpers
 from django.contrib.admin.utils import unquote
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponseNotAllowed, HttpResponseRedirect
@@ -12,7 +13,12 @@ from core.exceptions import InvalidTransition
 from countries.admin_access import CountryScopedAdmin
 from countries.policy import visible_countries, writable_countries
 
-from .forms import ReferenceDataForm, RegistrationCountryForm, RegistrationForm
+from .forms import (
+    ReferenceDataForm,
+    RegistrationCountryForm,
+    RegistrationForm,
+    ReviewNoteForm,
+)
 from .models import AuditEvent, BeneficiaryRecord, District, Program
 from .services import (
     REVIEW_NOTE_MAX_LENGTH,
@@ -231,7 +237,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
             .exists()
         )
 
-    def review_selected(self, request, queryset, decision):
+    def review_selected(self, request, queryset, decision, note=""):
         def reviewed(count):
             return ngettext(
                 "%(verb)s %(count)d record.", "%(verb)s %(count)d records.", count
@@ -251,7 +257,7 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
             request,
             queryset,
             lambda record_id: review_record(
-                actor=request.user, record_id=record_id, decision=decision
+                actor=request.user, record_id=record_id, decision=decision, note=note
             ),
             refusals=(
                 BeneficiaryRecord.DoesNotExist,
@@ -273,7 +279,43 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
         description="Reject selected pending records", permissions=("review",)
     )
     def reject_selected(self, request, queryset):
-        self.review_selected(request, queryset, ReviewDecision.REJECT)
+        """Reject after a confirmation page, because rejection is final."""
+        form = ReviewNoteForm(request.POST if "post" in request.POST else None)
+        if form.is_valid():
+            self.review_selected(
+                request, queryset, ReviewDecision.REJECT, form.cleaned_data["note"]
+            )
+            return None
+        reviewable = (
+            queryset.filter(
+                status=BeneficiaryRecord.Status.PENDING,
+                country__in=writable_countries(request.user, administrator=True),
+            )
+            .select_related("country")
+            .order_by("beneficiary_reference", "pk")
+        )
+        records = list(reviewable)
+        if not records:
+            self.message_user(
+                request,
+                "None of the selected records is pending in a country you "
+                "administer, so nothing was rejected.",
+                messages.WARNING,
+            )
+            return None
+        return TemplateResponse(
+            request,
+            "admin/records/beneficiaryrecord/reject_confirmation.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "Reject records?",
+                "opts": self.opts,
+                "records": records,
+                "left_unchanged": queryset.count() - len(records),
+                "form": form,
+                "action_checkbox_name": helpers.ACTION_CHECKBOX_NAME,
+            },
+        )
 
     def get_urls(self):
         info = self.opts.app_label, self.opts.model_name

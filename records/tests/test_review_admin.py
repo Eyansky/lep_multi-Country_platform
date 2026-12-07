@@ -56,10 +56,14 @@ def url(page, record=None):
     return reverse(f"admin:records_beneficiaryrecord_{page}", args=args)
 
 
-def run_action(client, action, records):
+def run_action(client, action, records, **extra):
     return client.post(
         url("changelist"),
-        {"action": action, "_selected_action": [record.pk for record in records]},
+        {
+            "action": action,
+            "_selected_action": [record.pk for record in records],
+            **extra,
+        },
     )
 
 
@@ -72,19 +76,20 @@ def statuses(*records):
 
 
 @pytest.mark.parametrize(
-    "action, status, verb",
+    "action, extra, status, verb",
     [
-        ("approve_selected", Status.ACTIVE, "Approved"),
-        ("reject_selected", Status.REJECTED, "Rejected"),
+        ("approve_selected", {}, Status.ACTIVE, "Approved"),
+        # Rejection runs once its confirmation page is submitted.
+        ("reject_selected", {"post": "yes"}, Status.REJECTED, "Rejected"),
     ],
 )
 def test_changelist_action_reviews_pending_records_and_skips_the_rest(
-    client, setup, action, status, verb
+    client, setup, action, extra, status, verb
 ):
     client.force_login(setup["admin"])
     selected = [setup["first"], setup["second"], setup["active"]]
 
-    response = run_action(client, action, selected)
+    response = run_action(client, action, selected, **extra)
 
     assert response.status_code == 302
     assert messages_of(response) == [
@@ -103,7 +108,7 @@ def test_changelist_action_reviews_pending_records_and_skips_the_rest(
 def test_action_messages_report_only_what_happened(client, setup):
     client.force_login(setup["admin"])
 
-    skipped = run_action(client, "reject_selected", [setup["active"]])
+    skipped = run_action(client, "approve_selected", [setup["active"]])
     assert messages_of(skipped) == [
         "Skipped 1 record that is not pending or not in a country you administer."
     ]
@@ -247,3 +252,69 @@ def test_review_note_row_is_empty_until_a_note_is_given(client, setup):
     page = client.get(url("change", record))
     assertContains(page, "<label>Review note:</label>", html=True)
     assertContains(page, '<div class="readonly">No note</div>', html=True)
+
+
+def test_bulk_rejection_asks_for_confirmation_first(client, setup):
+    client.force_login(setup["admin"])
+    selected = [setup["first"], setup["second"], setup["active"], setup["essos"]]
+
+    page = run_action(client, "reject_selected", selected)
+
+    assert page.status_code == 200
+    assertContains(page, "Reject 2 pending records?")
+    # The Essos record is outside the admin's scope and never reaches the action.
+    assertContains(page, "1 other selected record is not pending")
+    assertContains(page, "<li>WES-PENDING-1 (Westeros)</li>", html=True)
+    assertContains(page, "<li>WES-PENDING-2 (Westeros)</li>", html=True)
+    assertNotContains(page, "WES-ACTIVE")
+    # Only the reviewable records are carried to the confirmation.
+    for record, carried in ((setup["first"], True), (setup["active"], False)):
+        hidden = f'<input type="hidden" name="_selected_action" value="{record.pk}">'
+        (assertContains if carried else assertNotContains)(page, hidden, html=True)
+    assertContains(page, 'maxlength="500"')
+    assertContains(page, "No, take me back")
+    assert statuses(setup["first"], setup["second"]) == [Status.PENDING] * 2
+    assert not AuditEvent.objects.exists()
+
+
+def test_confirmed_bulk_rejection_saves_the_note(client, setup):
+    client.force_login(setup["admin"])
+    selected = [setup["first"], setup["second"]]
+
+    response = run_action(
+        client, "reject_selected", selected, post="yes", note=" Duplicate batch. "
+    )
+
+    assert response.status_code == 302
+    assert messages_of(response) == ["Rejected 2 records."]
+    assert statuses(*selected) == [Status.REJECTED] * 2
+    assert set(AuditEvent.objects.values_list("metadata__note", flat=True)) == {
+        "Duplicate batch."
+    }
+
+
+def test_bulk_rejection_with_an_invalid_note_shows_the_form_again(client, setup):
+    client.force_login(setup["admin"])
+
+    page = run_action(
+        client, "reject_selected", [setup["first"]], post="yes", note="x" * 501
+    )
+
+    assert page.status_code == 200
+    assertContains(page, "Ensure this value has at most 500 characters")
+    assert statuses(setup["first"]) == [Status.PENDING]
+    assert not AuditEvent.objects.exists()
+
+
+def test_bulk_rejection_with_nothing_reviewable_changes_nothing(client, setup):
+    client.force_login(setup["mixed"])
+
+    response = run_action(client, "reject_selected", [setup["first"], setup["active"]])
+
+    assert response.status_code == 302
+    assert messages_of(response) == [
+        "None of the selected records is pending in a country you administer, "
+        "so nothing was rejected."
+    ]
+    assert statuses(setup["first"]) == [Status.PENDING]
+    assert not AuditEvent.objects.exists()

@@ -4,6 +4,7 @@ from django.db import router
 from countries.models import Country
 
 from .models import District, Program, validate_reference
+from .services import REVIEW_NOTE_MAX_LENGTH
 
 
 class ReferenceDataForm(forms.ModelForm):
@@ -75,3 +76,16 @@ class RegistrationForm(forms.Form):
         verification.required = country.config.requires_verification_reference
         if not verification.required:
             verification.label = "Verification reference (optional)"
+
+
+class ReviewNoteForm(forms.Form):
+    note = forms.CharField(
+        label="Note (optional)",
+        max_length=REVIEW_NOTE_MAX_LENGTH,
+        required=False,
+        widget=forms.Textarea(attrs={"rows": 3, "cols": 60}),
+        help_text=(
+            f"Up to {REVIEW_NOTE_MAX_LENGTH} characters, saved with each "
+            "record's audit trail."
+        ),
+    )
