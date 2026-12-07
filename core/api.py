@@ -1,7 +1,7 @@
 from rest_framework import exceptions
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import exception_handler
-from rest_framework_simplejwt.views import TokenObtainPairView
 
 ERROR_MESSAGES = {
     400: ("bad_request", "The request could not be parsed."),
@@ -44,5 +44,8 @@ class RecordWriteRateThrottle(UserRateThrottle):
     scope = "records_write"
 
 
-class TokenObtainView(TokenObtainPairView):
-    throttle_classes = [AnonRateThrottle, TokenObtainRateThrottle]
+class BusinessPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = "page_size"
+    max_page_size = 100
+    last_page_strings = ()

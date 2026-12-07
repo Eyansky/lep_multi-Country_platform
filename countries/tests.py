@@ -1,11 +1,13 @@
 from io import StringIO
 
+import pytest
 from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework_simplejwt.tokens import AccessToken
 
 from accounts.models import CountryMembership, User
 
@@ -23,6 +25,127 @@ from .services import save_config, save_country
 from .workflows import DEFAULT_WORKFLOW
 
 Role = CountryMembership.Role
+
+
+@pytest.mark.django_db
+def test_country_api_scopes_list_detail_and_role_on_every_bearer_request(api_client):
+    user = User.objects.create_user("api-viewer", password="example-password")
+    westeros = Country.objects.create(code="WES", name="Westeros", is_active=True)
+    essos = Country.objects.create(
+        code="ESS",
+        name="Essos",
+        is_active=True,
+        timezone="Africa/Nairobi",
+        currency="KES",
+    )
+    ulthos = Country.objects.create(code="ULT", name="Ulthos", is_active=True)
+    disabled = Country.objects.create(code="DIS", name="Disabled")
+    unknown = Country.objects.create(code="UNK", name="Unknown", is_active=True)
+    missing = Country.objects.create(code="MIS", name="Missing config", is_active=True)
+    CountryConfig.objects.create(country=westeros)
+    CountryConfig.objects.create(country=essos, requires_approval=True)
+    CountryConfig.objects.create(country=ulthos, requires_verification_reference=True)
+    CountryConfig.objects.create(country=disabled)
+    CountryConfig.objects.create(country=unknown, workflow="unregistered")
+    CountryMembership.objects.bulk_create(
+        [
+            CountryMembership(user=user, country=westeros, role=Role.OFFICER),
+            CountryMembership(user=user, country=essos, role=Role.ADMIN),
+            CountryMembership(
+                user=user, country=ulthos, role=Role.ADMIN, is_active=False
+            ),
+            CountryMembership(user=user, country=disabled, role=Role.ADMIN),
+            CountryMembership(user=user, country=unknown, role=Role.ADMIN),
+            CountryMembership(user=user, country=missing, role=Role.ADMIN),
+        ]
+    )
+    tokens = api_client.post(
+        reverse("api_v1:token-obtain"),
+        {"username": user.username, "password": "example-password"},
+        format="json",
+    )
+    assert tokens.status_code == 200
+    api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens.data['access']}")
+    list_url = reverse("api_v1:country-list")
+    page = api_client.get(list_url, {"page_size": 1})
+    assert page.status_code == 200
+    assert page.data == {
+        "count": 2,
+        "next": f"http://testserver{list_url}?page=2&page_size=1",
+        "previous": None,
+        "results": [
+            {"id": essos.pk, "code": "ESS", "name": "Essos", "my_role": Role.ADMIN}
+        ],
+    }
+    second = api_client.get(page.data["next"])
+    assert second.data["results"] == [
+        {"id": westeros.pk, "code": "WES", "name": "Westeros", "my_role": Role.OFFICER}
+    ]
+    detail = api_client.get(reverse("api_v1:country-detail", args=[essos.pk]))
+    assert detail.status_code == 200
+    assert detail.data == {
+        **page.data["results"][0],
+        "is_active": True,
+        "timezone": "Africa/Nairobi",
+        "currency": "KES",
+        "config": {
+            "workflow": "standard",
+            "requires_approval": True,
+            "requires_verification_reference": False,
+        },
+    }
+    for country_id in (ulthos.pk, disabled.pk, unknown.pk, missing.pk, 100_000):
+        response = api_client.get(reverse("api_v1:country-detail", args=[country_id]))
+        assert response.status_code == 404
+        assert response.data == {
+            "error": {"code": "not_found", "message": "Not found."}
+        }
+
+    user.memberships.filter(country=essos).update(is_active=False)
+    assert api_client.get(list_url).data["count"] == 1
+    user.groups.add(Group.objects.get(name=HQ_GROUP))
+    hq_list = api_client.get(list_url)
+    assert [(row["code"], row["my_role"]) for row in hq_list.data["results"]] == [
+        ("ESS", "lep_admin"),
+        ("ULT", "lep_admin"),
+        ("WES", "lep_admin"),
+    ]
+    user.is_active = False
+    user.save(update_fields=["is_active"])
+    assert api_client.get(list_url).status_code == 401
+
+
+@pytest.mark.django_db
+def test_country_api_requires_auth_and_accepts_unassigned_sessions(api_client):
+    list_url = reverse("api_v1:country-list")
+    detail_url = reverse("api_v1:country-detail", args=[1])
+    for url in (list_url, detail_url):
+        response = api_client.get(url)
+        assert response.status_code == 401
+        assert response["WWW-Authenticate"].startswith("Bearer ")
+    api_client.credentials(HTTP_AUTHORIZATION="Bearer malformed")
+    assert api_client.get(list_url).status_code == 401
+
+    user = User.objects.create_user(
+        "unassigned", is_staff=True, password="example-password"
+    )
+    api_client.credentials()
+    assert api_client.login(username=user.username, password="example-password")
+    response = api_client.get(list_url)
+    assert response.status_code == 200
+    assert response.data == {"count": 0, "next": None, "previous": None, "results": []}
+    assert api_client.get(detail_url).status_code == 404
+
+
+@pytest.mark.django_db
+def test_country_api_rejects_expired_access_tokens(api_client):
+    user = User.objects.create_user("expired")
+    token = AccessToken.for_user(user)
+    token["exp"] = 0
+    api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    response = api_client.get(reverse("api_v1:country-list"))
+    assert response.status_code == 401
+    assert response.data["error"]["code"] == "authentication_failed"
 
 
 class CountryPolicyTests(TestCase):
