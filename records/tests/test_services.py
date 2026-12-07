@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
+import time_machine
 from django.contrib.auth.models import AnonymousUser, Group
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, connection, connections
@@ -125,19 +127,29 @@ def test_rejects_foreign_and_inactive_refs(registration, local_refs, make_countr
 
 
 @pytest.mark.django_db
-def test_country_date_boundary(registration, local_refs):
+@pytest.mark.parametrize("zone", ["Pacific/Honolulu", "Pacific/Auckland"])
+def test_registration_date_follows_the_country_calendar_across_midnight(
+    registration, local_refs, zone
+):
     country = local_refs[0]
-    country.timezone = "Pacific/Honolulu"
+    country.timezone = zone
     country.save(update_fields=("timezone",))
-    with patch(
-        "django.utils.timezone.now",
-        return_value=datetime(2026, 4, 3, 9, 59, tzinfo=UTC),
-    ):
+    day = date(2026, 4, 3)
+    midnight = datetime(2026, 4, 3, tzinfo=ZoneInfo(zone))
+
+    # One second before local midnight, 3 April is still in the future there,
+    # whatever the date in UTC.
+    with time_machine.travel(midnight - timedelta(seconds=1), tick=False):
         with pytest.raises(ValidationError) as error:
-            register(**(registration | {"registration_date": date(2026, 4, 3)}))
+            register(**(registration | {"registration_date": day}))
         assert "registration_date" in error.value.message_dict
-        record = register(**(registration | {"registration_date": date(2026, 4, 2)}))
-    assert record.registration_date == date(2026, 4, 2)
+    assert not BeneficiaryRecord.objects.exists()
+    assert not AuditEvent.objects.exists()
+
+    with time_machine.travel(midnight, tick=False):
+        record = register(**(registration | {"registration_date": day}))
+    assert record.registration_date == day
+    assert AuditEvent.objects.get().object_id == record.pk
 
 
 @pytest.mark.django_db

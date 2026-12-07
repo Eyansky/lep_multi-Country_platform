@@ -1,6 +1,8 @@
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
+import time_machine
 from django.contrib.auth.models import Group
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -217,6 +219,30 @@ def test_record_api_returns_neutral_validation_errors(
     duplicate = api_client.post(url, payload, format="json")
     assert duplicate.status_code == 400
     assert set(duplicate.data["error"]["details"]) == {"beneficiary_reference"}
+    assert BeneficiaryRecord.objects.count() == AuditEvent.objects.count() == 1
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Honolulu", "Pacific/Auckland"])
+def test_registration_date_limit_moves_at_the_countrys_local_midnight(
+    api_client, officer, local_refs, payload, zone
+):
+    country = local_refs[0]
+    country.timezone = zone
+    country.save(update_fields=("timezone",))
+    midnight = datetime(2026, 4, 3, tzinfo=ZoneInfo(zone))
+    payload["registration_date"] = "2026-04-03"
+    api_client.force_authenticate(user=officer)
+    url = reverse("api_v1:record-list")
+
+    with time_machine.travel(midnight - timedelta(seconds=1), tick=False):
+        early = api_client.post(url, payload, format="json")
+    with time_machine.travel(midnight, tick=False):
+        on_time = api_client.post(url, payload, format="json")
+
+    assert early.status_code == 400
+    assert set(early.data["error"]["details"]) == {"registration_date"}
+    assert on_time.status_code == 201
+    assert on_time.data["registration_date"] == "2026-04-03"
     assert BeneficiaryRecord.objects.count() == AuditEvent.objects.count() == 1
 
 
