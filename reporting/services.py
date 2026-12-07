@@ -10,7 +10,8 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Value
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -120,42 +121,82 @@ class CountryReport:
     generated_at: datetime
 
 
-def _breakdown(model, country):
-    return list(
-        model.objects.filter(country=country)
-        .annotate(**headline_counts(RECORDS))
-        .order_by("name", "pk")
+def _metric_rows(queryset, level, *, rejected, recent):
+    # All three SELECTs project the same columns. Clear model ordering inside
+    # each arm so the final ordering applies to the combined result on SQLite too.
+    return (
+        queryset.order_by()
+        .values("id", "name")
+        .annotate(
+            level=Value(level),
+            **headline_counts(RECORDS),
+            rejected=rejected,
+            recent=recent,
+        )
+        .values_list(
+            "level",
+            "id",
+            "name",
+            "registrations",
+            "active_beneficiaries",
+            "pending_reviews",
+            "rejected",
+            "recent",
+            named=True,
+        )
     )
 
 
 def country_report(user, country_id):
     """One visible country's figures. Unavailable countries raise Http404."""
-    country = get_object_or_404(countries_with_roles(user), pk=country_id)
+    scope = countries_with_roles(user).filter(pk=country_id)
+    country = get_object_or_404(scope)
     generated_at = timezone.now()
     end = timezone.localdate(generated_at, timezone=ZoneInfo(country.timezone))
     start = end - timedelta(days=RECENT_DAYS - 1)
-    totals = BeneficiaryRecord.objects.filter(country=country).aggregate(
-        **headline_counts(),
-        **{
-            REJECTED.key: Count("id", filter=Q(status=Status.REJECTED)),
-            RECENT_REGISTRATIONS.key: Count(
-                "id",
-                filter=~Q(status=Status.REJECTED)
-                & Q(registration_date__range=(start, end)),
-            ),
-        },
+    rejected = Q(beneficiaryrecord__status=Status.REJECTED)
+    summary = _metric_rows(
+        scope,
+        "country",
+        rejected=Count("beneficiaryrecord", filter=rejected),
+        recent=Count(
+            "beneficiaryrecord",
+            filter=~rejected
+            & Q(beneficiaryrecord__registration_date__range=(start, end)),
+        ),
     )
-    recent = RecentRegistrations(
-        days=RECENT_DAYS,
-        start=start,
-        end=end,
-        count=totals.pop(RECENT_REGISTRATIONS.key),
+    # Scope all arms at the instant the database evaluates the report.
+    visible_ids = scope.values("pk")
+    programs = _metric_rows(
+        Program.objects.filter(country__in=visible_ids),
+        "program",
+        rejected=Value(0),
+        recent=Value(0),
     )
+    districts = _metric_rows(
+        District.objects.filter(country__in=visible_ids),
+        "district",
+        rejected=Value(0),
+        recent=Value(0),
+    )
+    figures = summary.union(programs, districts, all=True).order_by(
+        "level", "name", "id"
+    )
+    # "country" sorts first and exists even when the country has no records.
+    rows = list(figures)
+    if not rows:
+        raise Http404
+    total, *breakdowns = rows
     return CountryReport(
         country=country,
-        totals=totals,
-        recent_registrations=recent,
-        by_program=_breakdown(Program, country),
-        by_district=_breakdown(District, country),
+        totals={
+            metric.key: getattr(total, metric.key)
+            for metric in (*HEADLINE_METRICS, REJECTED)
+        },
+        recent_registrations=RecentRegistrations(
+            days=RECENT_DAYS, start=start, end=end, count=total.recent
+        ),
+        by_program=[row for row in breakdowns if row.level == "program"],
+        by_district=[row for row in breakdowns if row.level == "district"],
         generated_at=generated_at,
     )
