@@ -2,6 +2,8 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import Group
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from accounts.models import CountryMembership, User
@@ -250,3 +252,27 @@ def test_reviews_share_the_record_write_budget(api_client, pending, admin):
     throttled = api_client.post(url, {}, format="json")
     assert throttled.status_code == 429
     assert int(throttled["Retry-After"]) > 0
+
+
+def statements(queries):
+    """SQL run by the request, without the test transaction's savepoints."""
+    return [
+        query["sql"]
+        for query in queries.captured_queries
+        if not query["sql"].startswith(("SAVEPOINT", "RELEASE SAVEPOINT"))
+    ]
+
+
+def test_review_runs_a_fixed_number_of_queries(api_client, pending, admin):
+    api_client.force_authenticate(user=User.objects.get(pk=admin.pk))
+
+    with CaptureQueriesContext(connection) as queries:
+        response = api_client.post(
+            reverse("api_v1:record-approve", args=[pending.pk]), {}, format="json"
+        )
+
+    assert response.status_code == 200
+    # Lock the reviewer and load their permissions afresh (3), find the record's
+    # country, lock the country and then the record (3), check administration,
+    # read the configuration (2), update and audit (2), read the response (1).
+    assert len(statements(queries)) == 11, statements(queries)

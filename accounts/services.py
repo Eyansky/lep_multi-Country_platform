@@ -78,6 +78,7 @@ def set_officer_membership_active(*, actor, membership_id, is_active):
     membership = (
         directory_memberships(actor)
         .select_for_update(of=("self",))
+        .select_related("country")
         .filter(pk=membership_id)
         .first()
     )

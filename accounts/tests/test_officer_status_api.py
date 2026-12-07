@@ -1,7 +1,9 @@
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from accounts.models import CountryMembership, MembershipChange
+from accounts.models import CountryMembership, MembershipChange, User
 from records.models import AuditEvent
 
 Role = CountryMembership.Role
@@ -160,3 +162,24 @@ def test_status_changes_require_authentication_post_and_csrf(api_client, team):
         url, HTTP_X_CSRFTOKEN=api_client.cookies["csrftoken"].value
     )
     assert accepted.status_code == 200
+
+
+def test_status_change_runs_a_fixed_number_of_queries(api_client, team):
+    api_client.force_authenticate(user=User.objects.get(pk=team["admin"].pk))
+
+    with CaptureQueriesContext(connection) as queries:
+        response = api_client.post(
+            reverse("api_v1:membership-suspend", args=[team["membership"].pk])
+        )
+
+    assert response.status_code == 200
+    sql = [
+        query["sql"]
+        for query in queries.captured_queries
+        if not query["sql"].startswith(("SAVEPOINT", "RELEASE SAVEPOINT"))
+    ]
+    # Directory permission (3), lock the administrator and load permissions
+    # afresh (3), lock the membership with its country (1), check
+    # administration (1), update, history and audit (3). The response needs
+    # no further query.
+    assert len(sql) == 11, sql
