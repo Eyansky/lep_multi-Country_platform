@@ -141,6 +141,22 @@ def test_hq_sees_members_of_every_available_country_and_no_one_else(
     ]
 
 
+def test_hq_precedence_widens_a_local_admin_to_every_available_country(
+    api_client, directory, make_user
+):
+    hq_admin = make_user("hq_admin", (directory.ess, Role.ADMIN), hq=True)
+
+    response = get(api_client, hq_admin)
+
+    assert usernames(response) == sorted(
+        [*ESSOS_DIRECTORY, "hq_admin", "westeros_admin"]
+    )
+    assert membership_view(response)["mixed_role"] == [
+        ("ESS", Role.ADMIN),
+        ("WES", Role.OFFICER),
+    ]
+
+
 def test_officers_unassigned_and_suspended_admins_are_refused(
     api_client, directory, make_user
 ):

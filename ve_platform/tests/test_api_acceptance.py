@@ -11,20 +11,18 @@ from records.models import AuditEvent, BeneficiaryRecord, District, Program
 pytestmark = pytest.mark.django_db
 
 ESSOS_MEMBERS = ["essos_admin", "essos_officer", "mixed_role", "regional_officer"]
-ALL_MEMBERS = sorted(
-    [
-        "demo_user",
-        "lep_admin",
-        "mixed_role",
-        "regional_officer",
-        "essos_admin",
-        "essos_officer",
-        "ulthos_admin",
-        "ulthos_officer",
-        "westeros_admin",
-        "westeros_officer",
-    ]
-)
+ALL_MEMBERS = [
+    "demo_user",
+    "essos_admin",
+    "essos_officer",
+    "lep_admin",
+    "mixed_role",
+    "regional_officer",
+    "ulthos_admin",
+    "ulthos_officer",
+    "westeros_admin",
+    "westeros_officer",
+]
 
 # Expected outcome of each operation for each role, from the documented seed.
 ROLES = {
@@ -80,69 +78,80 @@ def registration(country, reference):
 
 
 def test_each_role_gets_the_documented_outcome_of_every_required_operation(
-    seeded_demo, bearer, api_client
+    seeded_demo, bearer, api_client, subtests
 ):
     tokens = {username: bearer(username) for username in ROLES}
     westeros = seeded_demo["WES"]
 
+    def check(username, operation):
+        # Each role and operation reports on its own, so one failure does not
+        # hide the rest of the table.
+        return subtests.test(role=username, operation=operation)
+
     for username, expected in ROLES.items():
         token = tokens[username]
 
-        response = api_client.get(reverse("api_v1:country-list"), **token)
-        assert response.status_code == 200, username
-        codes = [row["code"] for row in response.data["results"]]
-        assert codes == expected["countries"], username
+        with check(username, "list countries"):
+            response = api_client.get(reverse("api_v1:country-list"), **token)
+            assert response.status_code == 200
+            codes = [row["code"] for row in response.data["results"]]
+            assert codes == expected["countries"]
 
-        response = api_client.get(
-            reverse("api_v1:country-detail", args=[westeros.pk]), **token
-        )
-        assert response.status_code == expected["westeros_detail"], username
+        with check(username, "country detail"):
+            response = api_client.get(
+                reverse("api_v1:country-detail", args=[westeros.pk]), **token
+            )
+            assert response.status_code == expected["westeros_detail"]
 
-        response = api_client.get(reverse("api_v1:record-list"), **token)
-        assert response.status_code == 200, username
-        assert response.data["count"] == expected["records"], username
+        with check(username, "list records"):
+            response = api_client.get(reverse("api_v1:record-list"), **token)
+            assert response.status_code == 200
+            assert response.data["count"] == expected["records"]
 
-        response = api_client.get(reverse("api_v1:dashboard"), **token)
-        assert response.status_code == expected["hq_dashboard"], username
+        with check(username, "HQ dashboard"):
+            response = api_client.get(reverse("api_v1:dashboard"), **token)
+            assert response.status_code == expected["hq_dashboard"]
 
         for code, status in expected["country_dashboards"].items():
-            response = api_client.get(
-                reverse("api_v1:country-dashboard", args=[seeded_demo[code].pk]),
-                **token,
-            )
-            assert response.status_code == status, (username, code)
+            with check(username, f"{code} dashboard"):
+                response = api_client.get(
+                    reverse("api_v1:country-dashboard", args=[seeded_demo[code].pk]),
+                    **token,
+                )
+                assert response.status_code == status
 
-        status, members = expected["directory"]
-        response = api_client.get(reverse("api_v1:user-directory"), **token)
-        assert response.status_code == status, username
-        if members is not None:
-            results = response.data["results"]
-            assert [row["username"] for row in results] == members, username
-            visible = set(expected["countries"])
-            assert {
-                membership["country"]["code"]
-                for row in results
-                for membership in row["memberships"]
-            } <= visible, username
+        with check(username, "user directory"):
+            status, members = expected["directory"]
+            response = api_client.get(reverse("api_v1:user-directory"), **token)
+            assert response.status_code == status
+            if members is not None:
+                results = response.data["results"]
+                assert [row["username"] for row in results] == members
+                assert {
+                    membership["country"]["code"]
+                    for row in results
+                    for membership in row["memberships"]
+                } <= set(expected["countries"])
 
     # Writes run after the reads, so every read above sees the seeded data.
     for username, expected in ROLES.items():
-        code, status = expected["register"]
-        before = (BeneficiaryRecord.objects.count(), AuditEvent.objects.count())
-        response = api_client.post(
-            reverse("api_v1:record-list"),
-            registration(seeded_demo[code], f"{code}-ACC-{username[:5].upper()}"),
-            format="json",
-            **tokens[username],
-        )
-        assert response.status_code == status, username
-        after = (BeneficiaryRecord.objects.count(), AuditEvent.objects.count())
-        if status == 201:
-            assert after == (before[0] + 1, before[1] + 1), username
-            assert response.data["country"]["code"] == code
-        else:
-            assert response.data["error"]["code"] == "permission_denied"
-            assert after == before, username
+        with check(username, "register a record"):
+            code, status = expected["register"]
+            before = (BeneficiaryRecord.objects.count(), AuditEvent.objects.count())
+            response = api_client.post(
+                reverse("api_v1:record-list"),
+                registration(seeded_demo[code], f"{code}-ACC-{username[:5].upper()}"),
+                format="json",
+                **tokens[username],
+            )
+            assert response.status_code == status
+            after = (BeneficiaryRecord.objects.count(), AuditEvent.objects.count())
+            if status == 201:
+                assert after == (before[0] + 1, before[1] + 1)
+                assert response.data["country"]["code"] == code
+            else:
+                assert response.data["error"]["code"] == "permission_denied"
+                assert after == before
 
 
 def test_mixed_role_directory_hides_its_own_role_in_the_other_country(
