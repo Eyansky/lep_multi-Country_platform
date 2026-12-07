@@ -1,7 +1,7 @@
 from django.urls import path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
-from accounts.api import TokenObtainView
+from accounts.api import TokenObtainView, UserDirectoryView
 from countries.api import CountryDetailView, CountryListView
 from records.api import RecordDetailView, RecordListCreateView
 from reporting.api import CountryDashboardView, LEPDashboardView
@@ -20,6 +20,7 @@ urlpatterns = [
     path("dashboard/", LEPDashboardView.as_view(), name="dashboard"),
     path("records/", RecordListCreateView.as_view(), name="record-list"),
     path("records/<int:pk>/", RecordDetailView.as_view(), name="record-detail"),
+    path("users/", UserDirectoryView.as_view(), name="user-directory"),
     path("schema/", SpectacularAPIView.as_view(), name="schema"),
     path(
         "docs/", SpectacularSwaggerView.as_view(url_name="api_v1:schema"), name="docs"
