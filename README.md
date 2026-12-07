@@ -103,7 +103,16 @@ Coverage discovers files from disk (`source = ["."]`), so a module that no test 
 
 Migrations are measured. Generated migrations run in full when the test database is built, and any handwritten migration logic must be tested.
 
-CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, the deployment check with production values, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection, OpenAPI schema validation and `scripts/test`. A Redis 7 service lets the shared rate-limit test run; locally that test runs only when `TEST_REDIS_URL` is set, for example `TEST_REDIS_URL=redis://127.0.0.1:56379/15 scripts/test`. The rest of the suite uses an isolated in-memory cache.
+CI (`.github/workflows/ci.yml`) runs on every push and on every pull request into `develop` or `main`. It runs Ruff, the Django system check, the deployment check with production values, migrations against a fresh PostgreSQL 16 database (twice, to show they can be rerun), migration-drift detection, OpenAPI schema validation, the setup rehearsal (`scripts/rehearse`) and `scripts/test`. A Redis 7 service lets the shared rate-limit test run; locally that test runs only when `TEST_REDIS_URL` is set, for example `TEST_REDIS_URL=redis://127.0.0.1:56379/15 scripts/test`. The rest of the suite uses an isolated in-memory cache.
+
+`scripts/rehearse` replays the documented setup end to end. On an empty PostgreSQL database with Redis it migrates, creates an operator, seeds the demo, starts the server, signs in through the browser login form and the API, and checks that the HTML and API dashboards both show 300 registrations, 290 active beneficiaries and 10 pending reviews. It then changes a password and approves a pending record, seeds again, and checks that both survive. It ends with a sixth token request in the same minute, which must receive `429` with `Retry-After`. CI runs it on every push. To run it locally, point it at an empty database and a Redis database you can spare:
+
+```bash
+DATABASE_URL=postgresql://lep:lep_local@127.0.0.1:55432/lep_rehearsal \
+REDIS_URL=redis://127.0.0.1:56379/14 DEMO_PASSWORD='<any password>' scripts/rehearse
+```
+
+The SQLite fallback is only for a quick look. Locking, concurrency and database constraint evidence comes from PostgreSQL.
 
 Coverage baseline: the unmodified starter (`bf66fa2`) measured 82% statement and branch coverage, excluding tests. The dashboard view, `asgi.py` and `wsgi.py` were never executed.
 

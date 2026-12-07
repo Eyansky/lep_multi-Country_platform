@@ -1,0 +1,182 @@
+#!/bin/sh
+# Rehearses the documented setup end to end, as CI does on every push.
+#
+# Needs an empty PostgreSQL database in DATABASE_URL, a Redis database in
+# REDIS_URL and a DEMO_PASSWORD. It migrates, creates an operator, seeds the
+# demo, serves the app with shared request limits, signs in through the
+# browser form and the API, checks that the HTML and API dashboards agree,
+# then seeds again and checks that a changed password and an approved record
+# survive. It ends with the sixth token request of the minute, which must be
+# refused with 429 and Retry-After.
+set -eu
+cd "$(dirname "$0")/.."
+
+: "${DATABASE_URL:?Set DATABASE_URL to an empty PostgreSQL database.}"
+: "${REDIS_URL:?Set REDIS_URL so request limits use shared counters.}"
+: "${DEMO_PASSWORD:?Set DEMO_PASSWORD for the demo accounts.}"
+# The demo commands run only in local development.
+export DJANGO_DEBUG=True
+PYTHON="${PYTHON:-python}"
+PORT="${REHEARSAL_PORT:-8765}"
+BASE="http://127.0.0.1:$PORT"
+OPERATOR=rehearsal_operator
+CHANGED_PASSWORD="changed-$DEMO_PASSWORD"
+WORK="$(mktemp -d)"
+SERVER_PID=""
+
+cleanup() {
+    if [ -n "$SERVER_PID" ]; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+step() { printf '\n==> %s\n' "$*"; }
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    if [ -f "$WORK/server.log" ]; then
+        printf '%s\n' '--- server log ---' >&2
+        tail -n 40 "$WORK/server.log" >&2
+    fi
+    exit 1
+}
+manage() { "$PYTHON" manage.py "$@"; }
+
+# Prints "registrations active pending" from a dashboard page or API response.
+html_figures() {
+    "$PYTHON" -c '
+import re, sys
+html = sys.stdin.read()
+labels = ("Registrations", "Active beneficiaries", "Pending reviews")
+print(*(re.search(rf"<dt>{label}</dt><dd class=\"stat-value\">(\d+)</dd>", html)[1]
+        for label in labels))'
+}
+api_figures() {
+    "$PYTHON" -c '
+import json, sys
+totals = json.load(sys.stdin)["totals"]
+print(totals["registrations"], totals["active_beneficiaries"], totals["pending_reviews"])'
+}
+json_field() { "$PYTHON" -c "import json, sys; print(json.load(sys.stdin)$1)"; }
+
+# token USERNAME PASSWORD: writes the response to $WORK/token, prints the status.
+token() {
+    "$PYTHON" -c 'import json, sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' \
+        "$1" "$2" >"$WORK/credentials"
+    curl -sS -o "$WORK/token" -D "$WORK/token.headers" -w '%{http_code}' \
+        -H 'Content-Type: application/json' --data @"$WORK/credentials" \
+        "$BASE/api/v1/auth/token/"
+}
+access() { json_field '["access"]' <"$WORK/token"; }
+api() { curl -sS -f -H "Authorization: Bearer $1" "$BASE/api/v1/$2"; }
+
+expect_figures() {
+    expected="$1"
+    page_figures="$(curl -sS -f -b "$WORK/browser" "$BASE/" | html_figures)"
+    api_totals="$(api "$hq" dashboard/ | api_figures)"
+    printf 'HTML dashboard: %s | API dashboard: %s\n' "$page_figures" "$api_totals"
+    [ "$page_figures" = "$expected" ] || fail "HTML shows $page_figures, expected $expected"
+    [ "$api_totals" = "$expected" ] || fail "API shows $api_totals, expected $expected"
+}
+
+step "Database and cache"
+manage shell -v 0 -c '
+from django.conf import settings
+from django.db import connection
+print(connection.vendor, connection.settings_dict["NAME"], "|", settings.CACHES["default"]["BACKEND"])
+assert connection.vendor == "postgresql", "The rehearsal needs PostgreSQL."
+assert "redis" in settings.CACHES["default"]["BACKEND"].lower(), "Set REDIS_URL."
+'
+
+step "Migrate"
+manage migrate --noinput -v 1
+manage shell -v 0 -c '
+from accounts.models import User
+assert not User.objects.exists(), "The rehearsal needs an empty database."
+'
+
+step "Create the platform operator"
+DJANGO_SUPERUSER_PASSWORD="$DEMO_PASSWORD-operator" \
+    manage createsuperuser --noinput --username "$OPERATOR" --email operator@example.invalid
+
+step "Seed the demo"
+manage seed_demo --operator "$OPERATOR"
+
+step "Serve the app"
+# Start Python itself in the background, so $! is the server's own PID.
+"$PYTHON" manage.py runserver "127.0.0.1:$PORT" --noreload >"$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+tries=0
+until curl -sS -f "$BASE/health/" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -le 60 ] || fail "The server did not answer /health/."
+    sleep 0.5
+done
+curl -sS "$BASE/health/"
+echo
+
+step "Sign in through the browser login form"
+curl -sS -f -c "$WORK/browser" -o /dev/null "$BASE/accounts/login/"
+csrf="$(awk '$6 == "csrftoken" {print $7}' "$WORK/browser")"
+[ -n "$csrf" ] || fail "The login page set no CSRF cookie."
+status="$(curl -sS -o /dev/null -w '%{http_code}' -b "$WORK/browser" -c "$WORK/browser" \
+    --data-urlencode "csrfmiddlewaretoken=$csrf" \
+    --data-urlencode "username=lep_admin" \
+    --data-urlencode "password=$DEMO_PASSWORD" \
+    "$BASE/accounts/login/")"
+[ "$status" = 302 ] || fail "Browser sign-in returned $status."
+awk '$6 == "sessionid" {found = 1} END {exit !found}' "$WORK/browser" ||
+    fail "Browser sign-in set no session cookie."
+echo "lep_admin signed in with a session cookie."
+
+step "Obtain API tokens"
+[ "$(token lep_admin "$DEMO_PASSWORD")" = 200 ] || fail "lep_admin could not obtain a token."
+hq="$(access)"
+[ "$(token essos_admin "$DEMO_PASSWORD")" = 200 ] || fail "essos_admin could not obtain a token."
+essos_admin="$(access)"
+echo "Tokens issued for lep_admin and essos_admin."
+
+step "The HTML and API dashboards agree on the seeded figures"
+expect_figures "300 290 10"
+
+step "Change a password and approve a pending Essos record"
+CHANGED_PASSWORD="$CHANGED_PASSWORD" manage shell -v 0 -c '
+import os
+from accounts.models import User
+user = User.objects.get(username="essos_admin")
+user.set_password(os.environ["CHANGED_PASSWORD"])
+user.save(update_fields=["password"])
+'
+pending="$(api "$essos_admin" 'records/?status=pending&page_size=1' | json_field '["results"][0]["id"]')"
+curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $essos_admin" \
+    -H 'Content-Type: application/json' --data '{}' \
+    "$BASE/api/v1/records/$pending/approve/" || fail "Approval of record $pending failed."
+echo "Approved record $pending."
+expect_figures "300 291 9"
+
+step "Seed again: the changed password and the approval survive"
+manage seed_demo --operator "$OPERATOR"
+[ "$(token essos_admin "$CHANGED_PASSWORD")" = 200 ] ||
+    fail "The second seed did not keep the changed password."
+[ "$(token essos_admin "$DEMO_PASSWORD")" = 401 ] ||
+    fail "The second seed reset the changed password."
+echo "essos_admin keeps its changed password."
+status="$(api "$hq" "records/$pending/" | json_field '["status"]')"
+[ "$status" = active ] || fail "Record $pending is $status after the second seed."
+echo "Record $pending is still active."
+expect_figures "300 291 9"
+
+step "The sixth token request in a minute is refused"
+# Four token requests were made above; the budget is five per minute.
+status="$(token lep_admin "$DEMO_PASSWORD")"
+[ "$status" = 200 ] || fail "The fifth token request returned $status."
+status="$(token lep_admin "$DEMO_PASSWORD")"
+retry="$(awk 'tolower($1) == "retry-after:" {print $2}' "$WORK/token.headers" | tr -d '\r')"
+[ "$status" = 429 ] || fail "The sixth token request returned $status."
+[ -n "$retry" ] || fail "The 429 response has no Retry-After header."
+echo "429 with Retry-After: $retry"
+
+printf '\nRehearsal passed.\n'

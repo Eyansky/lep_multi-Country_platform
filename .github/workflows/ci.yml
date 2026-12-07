@@ -62,6 +62,11 @@ jobs:
         run: python manage.py makemigrations --check --dry-run
       - name: Validate the OpenAPI schema
         run: python manage.py spectacular --validate --fail-on-warn --file "$RUNNER_TEMP/openapi.yaml"
+      - name: Rehearse the documented setup
+        env:
+          REDIS_URL: redis://localhost:6379/14
+          DEMO_PASSWORD: ci-only-demo-password
+        run: scripts/rehearse
       - name: Tests with the 100% coverage gate and badge check
         env:
           # Lets the shared-counter test run against a real Redis.
