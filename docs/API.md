@@ -186,6 +186,8 @@ Approving the same record afterwards returns `409`:
 
 ## Dashboards
 
+Each country response reads its headline figures, recent count and both breakdowns from the same database snapshot.
+
 Dashboards count stored records on every request. Nothing is cached, so a registration appears in the next response. Each metric has one definition, used in the browser dashboards, the OpenAPI schema and [TECHNICAL_DECISIONS.md](TECHNICAL_DECISIONS.md#dashboard-reporting).
 
 | Metric | Definition |
@@ -360,7 +362,7 @@ Every error uses the envelope `{"error": {"code", "message", "details"}}`. `deta
 
 A route budget is added to the anonymous and user budgets, never in place of them, so a dashboard read also counts toward the user's 120. The first exhausted budget answers `429` with `Retry-After`.
 
-- **Shared counters.** With `REDIS_URL` set, every application process counts in one Redis, so a client cannot multiply its budget by reaching different processes. Without it, each process keeps its own in-memory counters, which only suits a single development server. If Redis is unreachable, throttled requests fail with `500` within two seconds instead of being let through unlimited.
+- **Shared counters.** With `REDIS_URL` set, every application process counts in one Redis, so a client cannot multiply its budget by reaching different processes. Without it, each process keeps its own in-memory counters, which only suits a single development server. If Redis is unreachable, throttled requests fail with `500`. The Redis client has two-second socket connect and read timeouts. End-to-end response time can vary.
 - **Client identity.** With `TRUSTED_PROXY_COUNT=0` (the default), IP budgets use the address of the connecting peer and ignore `X-Forwarded-For`, which any client can set. Behind proxies you control, set the count to the number of proxies that append to `X-Forwarded-For`. The API then uses the address that many hops from the end of the header.
 - **Order of checks.** On protected routes, authentication and the route's permission run before the budgets. Missing or invalid credentials (`401`) and route-level refusals (`403`), such as an officer requesting the HQ dashboard, the user directory or a membership change, are never counted and never return `429`. Refusals decided by the operation itself come after the budgets and do count: a review in a country the caller does not administer (`403`), a registration in an unavailable country (`403`), or a target outside the caller's scope (`404`). The token routes need no prior credentials, so every attempt there, including a wrong password, counts toward the sign-in budget.
 - **Small overshoot.** Each budget is read and then updated as two cache operations, so simultaneous requests can let a few more through than the limit. The budgets slow abuse; they are not exact quotas.

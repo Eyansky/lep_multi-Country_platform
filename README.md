@@ -53,7 +53,7 @@ Settings read their values from the process environment through small functions 
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | local SQLite file | Database URL, e.g. `postgresql://lep:lep_local@127.0.0.1:55432/lep`. URL-encode special characters in the password. |
-| `DJANGO_SECRET_KEY` | development-only key in debug mode | Signing key for sessions and API tokens. Required when `DJANGO_DEBUG=False`: start-up stops without it. Set a unique, secret value for any shared environment. |
+| `DJANGO_SECRET_KEY` | development-only key in debug mode | Signing key for sessions and API tokens. Required when `DJANGO_DEBUG=False`: start-up rejects a missing key and both published development values. Set a unique, secret value for any shared environment. |
 | `DJANGO_DEBUG` | `True` | `true/false`, `1/0`, `yes/no` or `on/off`. Any other value stops start-up with an error. |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated host names. Blank entries are ignored. |
 | `API_DOCS_ENABLED` | `True` | Enables Swagger UI and the OpenAPI endpoint when `DJANGO_DEBUG=True`. Both routes return `404` with debug off. |
@@ -69,10 +69,10 @@ Settings read their values from the process environment through small functions 
 
 ### Production settings
 
-Set `DJANGO_DEBUG=False` for any shared environment. Django then requires `DJANGO_SECRET_KEY`, redirects HTTP to HTTPS, sends HSTS, and marks session and CSRF cookies secure and, for sessions, HTTP-only. These cookie flags cannot be turned off outside debug mode. Set `DJANGO_ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` to the public host. Check a configuration with:
+Set `DJANGO_DEBUG=False` for any shared environment. Django then requires `DJANGO_SECRET_KEY`, redirects HTTP to HTTPS, sends HSTS, and marks session and CSRF cookies secure and, for sessions, HTTP-only. These cookie flags cannot be turned off outside debug mode. Set `DJANGO_ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` to the public host. Export the deployment key from your secret manager before checking the configuration:
 
 ```bash
-DJANGO_DEBUG=False DJANGO_SECRET_KEY='<50+ random characters>' DJANGO_ALLOWED_HOSTS=lep.example.org \
+DJANGO_DEBUG=False DJANGO_ALLOWED_HOSTS=lep.example.org \
   python manage.py check --deploy --fail-level WARNING
 ```
 
@@ -216,7 +216,7 @@ Signing in opens the dashboard for your role. The Django admin header links back
 
 - **LEP administrators** see the LEP overview: total registrations, active beneficiaries and pending reviews, then one row per active country with the same three counts. Countries without records show zeros.
 - **Country administrators and officers** see their assigned countries, their role in each and the same counts. An account without an active assignment sees “No country assigned” and is asked to contact the platform operator.
-- **Each country dashboard** shows the viewer's role, the registration, active, pending and rejected counts, registrations in the last 30 days of the country's calendar, and program and district breakdowns. Staff also get links to the Django admin pages they can open for that country.
+- **Each country dashboard** shows the viewer's role, the registration, active, pending and rejected counts, registrations in the last 30 days of the country's calendar, and program and district breakdowns. All counts in a country report are read in one database statement. Staff also get links to the Django admin pages they can open for that country.
 
 After a fresh seed, the overview shows 300 registrations, 290 active beneficiaries and 10 pending reviews: Westeros 120/120/0, Essos 85/75/10 and Ulthos 95/95/0. A new Essos registration starts pending, so the totals become 301/290/11. When `essos_admin` approves it, they become 301/291/10, with Essos at 86/76/10. The dashboards count stored records on each request, and every page states how each number is counted. The [API reference](docs/API.md#dashboards) lists the metric definitions and the matching JSON endpoints.
 
@@ -328,7 +328,7 @@ curl -sS -H "Authorization: Bearer $HQ" "$BASE/dashboard/" | pick "['totals']"
     done
     ```
 
-Westeros (120/120/0) and Ulthos (95/95/0) do not change at any step. The [CI badge](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml) links to the runs that test each revision. `scripts/rehearse` automates steps 1, 3, 4 and 7 against an empty database.
+Westeros (120/120/0) and Ulthos (95/95/0) do not change at any step. The [CI badge](https://github.com/Eyansky/lep_multi-Country_platform/actions/workflows/ci.yml) links to the runs that test each revision. The automated rehearsal checks the seed and the sixth token request. It approves an existing pending record over the API, which takes HQ to 300/291/9. Steps 3 and 4 above exercise a new registration and approval in Django admin.
 
 ## 9. Development workflow
 
