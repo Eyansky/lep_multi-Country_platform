@@ -1,12 +1,11 @@
 from types import SimpleNamespace
 
 import pytest
-from django.db import connection, transaction
+from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from accounts.models import CountryMembership, User
-from countries.policy import directory_memberships
 
 pytestmark = pytest.mark.django_db
 Role = CountryMembership.Role
@@ -339,21 +338,14 @@ def test_directory_query_count_is_fixed_whatever_its_size(
     assert len(directory_sql(api_client, user, role="country_officer")) == expected
 
 
-def test_directory_role_filter_reads_the_country_role_index(directory):
-    if connection.vendor != "postgresql":
-        pytest.skip("Inspects a PostgreSQL query plan.")
-    administrators = directory_memberships(directory.essos_admin).filter(
-        role=Role.ADMIN
-    )
-
-    with transaction.atomic(), connection.cursor() as cursor:
-        # The test tables are tiny, so rule out a sequential scan to see which
-        # index the planner would choose for a large country.
-        cursor.execute("SET LOCAL enable_seqscan = off")
-        plan = administrators.explain()
-
-    assert "mem_country_role_idx" in plan
-    assert "role)::text = 'country_admin'" in plan.split("mem_country_role_idx", 1)[1]
+def test_migrations_install_the_directory_country_role_index():
+    with connection.cursor() as cursor:
+        indexes = connection.introspection.get_constraints(
+            cursor, CountryMembership._meta.db_table
+        )
+    index = indexes["mem_country_role_idx"]
+    assert index["index"]
+    assert index["columns"] == ["country_id", "role"]
 
 
 def test_directory_never_loads_credentials_or_privilege_columns(api_client, directory):

@@ -22,14 +22,18 @@ PAGES = (
     ("countries", "admin:countries_assignedcountry_changelist", None),
 )
 
+# PostgreSQL budgets for the three changelists, in addition to the growth check.
+CHANGELIST_QUERY_LIMITS = {
+    "lep_admin": {"records": 11, "memberships": 9, "countries": 8},
+    "essos_admin": {"records": 21, "memberships": 19, "countries": 11},
+}
+
 
 def page_queries(client, essos):
     counts = {}
     for name, route, model in PAGES:
         args = [] if model is None else [model.objects.filter(country=essos).first().pk]
         url = reverse(route, args=args)
-        # The first request warms per-user caches, such as permissions.
-        client.get(url)
         with CaptureQueriesContext(connection) as queries:
             response = client.get(url)
         assert response.status_code == 200, name
@@ -68,4 +72,8 @@ def test_admin_pages_keep_their_query_count_as_rows_grow(
 
     add_essos_rows(essos, 10)
 
-    assert page_queries(client, essos) == before
+    after = page_queries(client, essos)
+    assert after == before
+    if connection.vendor == "postgresql":
+        for page, limit in CHANGELIST_QUERY_LIMITS[username].items():
+            assert after[page] <= limit, f"{username} {page} exceeded {limit} queries"
