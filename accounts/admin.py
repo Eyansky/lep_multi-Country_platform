@@ -14,7 +14,7 @@ from rest_framework_simplejwt.token_blacklist.models import (
 
 from core.admin import apply_to_selected
 from core.exceptions import InvalidTransition
-from countries.admin_access import CountryScopedAdmin
+from countries.admin_access import CountryScopedAdmin, ScopedRelatedFilter
 from countries.policy import (
     can_view_directory,
     directory_memberships,
@@ -158,7 +158,7 @@ class MembershipDirectoryAdmin(CountryScopedAdmin, admin.ModelAdmin):
     fields = ("member_username", "assigned_country", "role", "is_active")
     readonly_fields = ("member_username", "assigned_country")
     list_display = ("user", "country", "role", "is_active")
-    list_filter = (("country", admin.RelatedOnlyFieldListFilter), "role", "is_active")
+    list_filter = (("country", ScopedRelatedFilter), "role", "is_active")
     list_select_related = ("user", "country")
     search_fields = ("user__username", "country__name")
     actions = ("suspend_selected", "reactivate_selected")

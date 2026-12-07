@@ -10,7 +10,7 @@ from django.utils.translation import ngettext
 from accounts.admin_access import OperatorOnlyAdmin
 from core.admin import apply_to_selected
 from core.exceptions import InvalidTransition
-from countries.admin_access import CountryScopedAdmin
+from countries.admin_access import CountryScopedAdmin, ScopedRelatedFilter
 from countries.policy import visible_countries, writable_countries
 
 from .forms import (
@@ -50,12 +50,6 @@ admin.site.register(District, ReferenceDataAdmin)
 class ProgramAdmin(ReferenceDataAdmin):
     list_display = (*ReferenceDataAdmin.list_display, "is_active")
     list_filter = (*ReferenceDataAdmin.list_filter, "is_active")
-
-
-class ScopedRelatedFilter(admin.RelatedOnlyFieldListFilter):
-    def has_output(self):
-        # Apply an explicit filter even when only one scoped choice exists.
-        return bool(self.used_parameters) or super().has_output()
 
 
 @admin.register(BeneficiaryRecord)
