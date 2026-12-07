@@ -1,3 +1,5 @@
+from functools import cached_property
+
 from django.db.models import Prefetch
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.generics import ListAPIView
@@ -70,22 +72,28 @@ class UserDirectoryView(ListAPIView):
     queryset = User.objects.none()
     serializer_class = DirectoryUserSerializer
 
+    # Fields the response needs; credentials and privilege flags are never loaded.
+    USER_FIELDS = ("id", "username", "first_name", "last_name", "is_active")
+
+    @cached_property
     def scoped_memberships(self):
+        # The same scoped membership rows select, count and describe users,
+        # so no membership outside the caller's scope can show or be counted.
         return directory_memberships(self.request.user)
 
     def get_queryset(self):
-        # The same scoped membership rows select, count and describe users,
-        # so no membership outside the caller's scope can show or be counted.
-        memberships = self.scoped_memberships()
-        return User.objects.filter(
-            pk__in=memberships.values("user_id")
-        ).prefetch_related(
-            Prefetch(
-                "memberships",
-                queryset=memberships.select_related("country").order_by(
-                    "country__name", "pk"
-                ),
-                to_attr="directory_memberships",
+        memberships = self.scoped_memberships
+        return (
+            User.objects.filter(pk__in=memberships.values("user_id"))
+            .only(*self.USER_FIELDS)
+            .prefetch_related(
+                Prefetch(
+                    "memberships",
+                    queryset=memberships.select_related("country").order_by(
+                        "country__name", "pk"
+                    ),
+                    to_attr="directory_memberships",
+                )
             )
         )
 
@@ -105,7 +113,7 @@ class UserDirectoryView(ListAPIView):
             if key in filters
         }
         if row_lookups:
-            matching = self.scoped_memberships().filter(**row_lookups)
+            matching = self.scoped_memberships.filter(**row_lookups)
             queryset = queryset.filter(pk__in=matching.values("user_id"))
         if "is_active" in filters:
             queryset = queryset.filter(is_active=filters["is_active"])

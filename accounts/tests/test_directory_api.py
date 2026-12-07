@@ -285,22 +285,37 @@ def test_invalid_or_unknown_filters_are_rejected(api_client, directory, params):
     assert set(response.data["error"]["details"]) == set(params)
 
 
-def test_query_count_does_not_grow_with_the_directory(api_client, directory, make_user):
-    def queries():
-        # A fresh instance so each request loads permissions the same way.
-        api_client.force_authenticate(user=User.objects.get(pk=directory.hq.pk))
-        with CaptureQueriesContext(connection) as captured:
-            assert api_client.get(URL).status_code == 200
-        return len(captured)
+def directory_sql(api_client, user, **params):
+    # A fresh instance so each request loads permissions the same way.
+    api_client.force_authenticate(user=User.objects.get(pk=user.pk))
+    with CaptureQueriesContext(connection) as captured:
+        assert api_client.get(URL, params).status_code == 200
+    return [query["sql"] for query in captured.captured_queries]
 
-    before = queries()
+
+# HQ: two permission loads, the count, the page and the membership prefetch.
+# A local administrator adds the check for an active administrator assignment.
+@pytest.mark.parametrize("caller, expected", [("hq", 5), ("essos_admin", 6)])
+def test_directory_query_count_is_fixed_whatever_its_size(
+    api_client, directory, make_user, caller, expected
+):
+    user = getattr(directory, caller)
+    assert len(directory_sql(api_client, user)) == expected
+
     for number in range(5):
         make_user(
             f"extra-{number}",
             (directory.ess, Role.OFFICER),
             (directory.wes, Role.OFFICER),
         )
-    assert queries() == before
+    assert len(directory_sql(api_client, user)) == expected
+    assert len(directory_sql(api_client, user, role="country_officer")) == expected
+
+
+def test_directory_never_loads_credentials_or_privilege_columns(api_client, directory):
+    for sql in directory_sql(api_client, directory.hq):
+        for column in ("password", "email", "is_staff", "is_superuser"):
+            assert f'"accounts_user"."{column}"' not in sql, column
 
 
 def test_access_changes_apply_on_the_next_request(api_client, directory):
