@@ -40,3 +40,24 @@ Each entry records a decision that the current code implements, the alternatives
 4. Keep `generated_at` in the cached payload so clients can see how old the figures are.
 
 Shared rate-limit counters do not depend on this design.
+
+## Scoped user directory
+
+**Context.** LEP headquarters and country administrators need to see who works in their countries, and in what role, before they can manage assignments. One person can hold different roles in different countries. Showing a user in one country must not reveal what that user does elsewhere, including through counts or filters.
+
+**Decision.**
+
+- `GET /api/v1/users/` and the admin membership directory share one access rule, `can_view_directory` in `countries/policy.py`. LEP administrators and accounts with an active administrator membership in an active, configured country may read the directory. Officers may not.
+- People are selected only through membership rows in the caller's directory scope: every active, configured country for HQ, and the administered countries for a country administrator. Staff status, superuser status and accounts without memberships never select anyone.
+- The same scoped membership rows select the people, produce the count and fill each person's `memberships` list. The count is one per person, and no membership outside the caller's scope is returned or counted.
+- The `country`, `role` and `membership_active` filters must match one membership row. Matching them across different rows would let a filter for Essos officers return someone who is an Essos administrator and a Westeros officer, revealing the Westeros role. The account's own `is_active` is a separate filter.
+- Responses carry the user ID, username, display name, account activity and scoped memberships with their IDs. Membership IDs identify the assignment that a country administrator acts on. Email addresses are left out because no directory task needs them, and credentials, staff flags, groups and permissions are never serialized.
+- The list takes a fixed number of queries whatever its size: the count, the page of users and one prefetch of their scoped memberships.
+
+**Alternatives considered.**
+
+- *Listing every account for HQ.* This would include the platform operator and other privileged accounts that have no business role. The directory is a business view, so it follows memberships.
+- *Filtering users through a join on all their memberships.* This is simpler to write, but it matches filters across different countries and can return duplicate rows, which changes the count.
+- *Including email.* Contact details would help in a real deployment, but the prototype has no messaging feature, so the field adds disclosure without a use.
+
+**Trade-offs.** Directory filtering uses subqueries on the membership table rather than a single join. This keeps scope and counts exact. It relies on the membership indexes planned for the isolation and performance work.

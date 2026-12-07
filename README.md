@@ -191,7 +191,7 @@ Suggested initial operational record fields (you may justify changes):
 
 ## 6. Countries and records API
 
-The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, audited beneficiary registration, and the HQ and country dashboards. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
+The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, audited beneficiary registration, the HQ and country dashboards, and a scoped user directory for LEP and country administrators. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
 
 Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI schema from `/api/v1/schema/` or generate and validate it from the command line.
 
@@ -199,7 +199,7 @@ Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI 
 python manage.py spectacular --validate --fail-on-warn --file /tmp/lep-openapi.yaml
 ```
 
-The API throttle uses Django's in-process cache. A shared cache is needed for consistent rate limits across multiple processes. The user directory endpoint is not available yet.
+The API throttle uses Django's in-process cache. A shared cache is needed for consistent rate limits across multiple processes.
 
 ## 7. Required documentation
 
