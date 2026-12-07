@@ -36,7 +36,7 @@ python manage.py runserver
 
 Open http://127.0.0.1:8000/
 
-Sign in to see your country access. The Django admin is at http://127.0.0.1:8000/admin/. Use the superuser account you created to provision countries and users.
+Sign in to see the dashboard for your role. The Django admin is at http://127.0.0.1:8000/admin/. Use the superuser account you created to provision countries and users.
 
 For a quick look without Docker, remove or comment out `DATABASE_URL` in `.env`. Django then uses `db.sqlite3`.
 
@@ -107,7 +107,7 @@ python manage.py seed_access_demo --operator <operator-username>
 
 The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores Westeros-only officer access and preserves the password. An existing account created outside the current demo commands requires explicit adoption. To adopt a confirmed legacy demo account, add `--adopt-demo-user demo_user` once. Direct permissions and unexpected group memberships block adoption.
 
-Open **Admin → Users → demo_user** as the operator. In a separate browser profile, sign in to Django admin once as `demo_user`. Keep that session open. Save each change on the user form, then refresh **Assigned countries** and the site's **Country access** page in the second profile.
+Open **Admin → Users → demo_user** as the operator. In a separate browser profile, sign in to Django admin once as `demo_user`. Keep that session open. Save each change on the user form, then refresh **Assigned countries** and the site's dashboard (`/`) in the second profile.
 
 | Step | Operator change | What the open `demo_user` session shows |
 |---|---|---|
@@ -115,7 +115,7 @@ Open **Admin → Users → demo_user** as the operator. In a separate browser pr
 | Essos administrator | Clear **Active** for Westeros. Add an active Essos assignment with **Country administrator**. | Essos only. **Country memberships** is available for Essos. |
 | Mixed-country roles | Reactivate the Westeros officer assignment. Leave the Essos administrator assignment active. | Westeros as officer and Essos as administrator. **Country memberships** stays scoped to Essos. |
 | HQ reader | Add **LEP Administrators** in **Groups**. Leave both country assignments active. | Westeros, Essos and Ulthos as read-only HQ. **Country memberships** covers all three countries. |
-| No assignments | Remove **LEP Administrators** and clear **Active** for both assignments. | **Assigned countries** is empty. **Country access** says “No country assigned.” |
+| No assignments | Remove **LEP Administrators** and clear **Active** for both assignments. | **Assigned countries** is empty. The dashboard says “No country assigned.” |
 
 ## 4. Beneficiary registration
 
@@ -156,6 +156,16 @@ Sign in with `DEMO_PASSWORD` or the password printed when the command creates ac
 
 To reuse accounts from an earlier demo, verify that each account is dedicated to the demo and repeat `--adopt-demo-user <username>` for each existing account in one run. Both demo commands recognize an adoption after it commits. A name collision without adoption, a conflicting live record reference, or incompatible country configuration stops the seed without committing partial changes.
 
+### Dashboards
+
+Signing in opens the dashboard for your role. The Django admin header links back to it.
+
+- **LEP administrators** see the LEP overview: total registrations, active beneficiaries and pending reviews, then one row per active country with the same three counts. Countries without records show zeros.
+- **Country administrators and officers** see their assigned countries, their role in each and the same counts. An account without an active assignment sees “No country assigned” and is asked to contact the platform operator.
+- **Each country dashboard** shows the viewer's role, the registration, active, pending and rejected counts, registrations in the last 30 days of the country's calendar, and program and district breakdowns. Staff also get links to the Django admin pages they can open for that country.
+
+After a fresh seed, the overview shows 300 registrations, 290 active beneficiaries and 10 pending reviews: Westeros 120/120/0, Essos 85/75/10 and Ulthos 95/95/0. A new Essos registration starts pending, so the totals become 301/290/11. The dashboards count stored records on each request, and every page states how each number is counted. The [API reference](docs/API.md#dashboards) lists the metric definitions and the matching JSON endpoints.
+
 ## 5. Business context
 
 Let's End Poverty (LEP) operates in Westeros, Essos, and Ulthos. The platform should support country-level operations while allowing a central LEP team to view consolidated information.
@@ -181,7 +191,7 @@ Suggested initial operational record fields (you may justify changes):
 
 ## 6. Countries and records API
 
-The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, plus audited beneficiary registration. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
+The JSON API at `/api/v1/` provides country and beneficiary record lists and detail, audited beneficiary registration, and the HQ and country dashboards. Sign in with a bearer token from `/api/v1/auth/token/` or use the existing Django login and send a CSRF token with writes. See the role rules, filters, and a seeded registration walkthrough in the [API reference](docs/API.md).
 
 Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI schema from `/api/v1/schema/` or generate and validate it from the command line.
 
@@ -189,14 +199,14 @@ Open `/api/v1/docs/` locally to try the API in Swagger UI. Download the OpenAPI 
 python manage.py spectacular --validate --fail-on-warn --file /tmp/lep-openapi.yaml
 ```
 
-The API throttle uses Django's in-process cache. A shared cache is needed for consistent rate limits across multiple processes. Dashboard and user directory endpoints are scheduled for later phases.
+The API throttle uses Django's in-process cache. A shared cache is needed for consistent rate limits across multiple processes. The user directory endpoint is not available yet.
 
 ## 7. Required documentation
 
 Add these files (or equivalent documentation):
 
 - `ARCHITECTURE.md`: architecture diagram and explanation of multi-tenancy, country customization, and central aggregation.
-- `TECHNICAL_DECISIONS.md`: important choices, alternatives considered, and trade-offs.
+- [TECHNICAL_DECISIONS.md](docs/TECHNICAL_DECISIONS.md) records important choices, alternatives considered, and trade-offs, starting with dashboard reporting.
 - [API.md](docs/API.md) covers endpoints, authentication, permissions, examples, errors, and rate limits.
 - Database ER diagram or schema documentation.
 - Update this README with any additional setup, environment variables, and deployment instructions.

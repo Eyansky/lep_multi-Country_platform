@@ -6,7 +6,7 @@ Use `/api/v1/` with JSON requests and responses. Paths end in a slash. IDs are i
 
 `POST /api/v1/auth/token/` accepts a Django username and password. It returns an `access` token valid for 10 minutes and a `refresh` token valid for one day. This release has no refresh endpoint, so the `refresh` token cannot be redeemed yet. When an access token expires, the API returns `401` with `token_not_valid`. Request a new pair from `/api/v1/auth/token/`. The authentication lifecycle release adds `POST /api/v1/auth/token/refresh/` with refresh-token rotation, a token blacklist and logout. These share the 5 requests per minute sign-in budget. Send `Authorization: Bearer <access>` for protected requests. A signed-in Django browser session also works. Send the current `csrftoken` cookie value as `X-CSRFToken` on session-authenticated writes.
 
-Country officers and country administrators can read and register records in their active, configured assignments. LEP administrators can read across active, configured countries. The `lep_admin` role takes precedence over local roles. A signed-in account without a business assignment sees empty lists. Role and country activity are evaluated on each request.
+Country officers and country administrators can read and register records in their active, configured assignments. LEP administrators can read across active, configured countries, and only they can read the consolidated dashboard. Every account can read the dashboard of each country it can see. The `lep_admin` role takes precedence over local roles. A signed-in account without a business assignment sees empty lists. Role and country activity are evaluated on each request.
 
 ## Endpoints
 
@@ -18,8 +18,10 @@ Country officers and country administrators can read and register records in the
 | `GET /api/v1/records/` | `200` with paginated records in scope. |
 | `POST /api/v1/records/` | `201` with the newly registered record. The record and its audit event commit together. |
 | `GET /api/v1/records/{id}/` | `200` with a single visible record. |
+| `GET /api/v1/dashboard/` | `200` with consolidated totals and one row per active country. LEP administrators only. Other accounts receive `403`. |
+| `GET /api/v1/countries/{id}/dashboard/` | `200` with one visible country's totals, rejected count, registrations in the last 30 days, and program and district breakdowns. |
 
-Both lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list.
+The country and record lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list.
 
 ### Record filters
 
@@ -81,6 +83,69 @@ Repeat the POST with a different country's ID and the same officer token. The re
 
 Use `lep_admin` to obtain a separate access token and GET `/api/v1/records/{id}/` using the ID from the successful registration. The HQ token can read it. The seeded `lep_admin` also holds a Westeros officer assignment, but the HQ role takes precedence and stays read-only, so its registration attempts receive `403`.
 
+## Dashboards
+
+Dashboards count stored records on every request. Nothing is cached, so a registration appears in the next response. Each metric has one definition, used in the browser dashboards, the OpenAPI schema and [TECHNICAL_DECISIONS.md](TECHNICAL_DECISIONS.md#dashboard-reporting).
+
+| Metric | Definition |
+|---|---|
+| Registrations | All records that are not rejected. |
+| Active beneficiaries | Records with status active. |
+| Pending reviews | Records with status pending. |
+| Rejected | Records with status rejected. |
+| Registrations in the last 30 days | Registrations dated within the last 30 days in the country's time zone, including today. |
+
+`GET /api/v1/dashboard/` returns `totals` and a `countries` row for every active, configured country, ordered by name. Countries without records appear with zeros, and `totals` is the sum of the rows. `GET /api/v1/countries/{id}/dashboard/` adds the caller's `my_role` in that country, the `rejected` count, the `recent_registrations` window with its first and last local dates, and a `by_program` and `by_district` row for every program and district in the country. Both responses include `generated_at` in UTC. Dashboards are not paginated and accept no query parameters. Any query parameter returns `400`.
+
+The seeded demo returns these figures for `lep_admin`:
+
+```json
+{
+  "totals": {"registrations": 300, "active_beneficiaries": 290, "pending_reviews": 10},
+  "countries": [
+    {"id": 2, "code": "ESS", "name": "Essos", "registrations": 85, "active_beneficiaries": 75, "pending_reviews": 10},
+    {"id": 3, "code": "ULT", "name": "Ulthos", "registrations": 95, "active_beneficiaries": 95, "pending_reviews": 0},
+    {"id": 1, "code": "WES", "name": "Westeros", "registrations": 120, "active_beneficiaries": 120, "pending_reviews": 0}
+  ],
+  "generated_at": "2026-12-07T10:17:42.311855Z"
+}
+```
+
+`essos_officer` reads the Essos dashboard:
+
+```json
+{
+  "country": {"id": 2, "code": "ESS", "name": "Essos", "timezone": "UTC"},
+  "my_role": "country_officer",
+  "totals": {"registrations": 85, "active_beneficiaries": 75, "pending_reviews": 10, "rejected": 0},
+  "recent_registrations": {"days": 30, "start": "2026-11-08", "end": "2026-12-07", "count": 7},
+  "by_program": [
+    {"id": 6, "name": "Education", "registrations": 27, "active_beneficiaries": 24, "pending_reviews": 3},
+    {"id": 4, "name": "Food Assistance", "registrations": 30, "active_beneficiaries": 27, "pending_reviews": 3},
+    {"id": 5, "name": "Livelihoods", "registrations": 28, "active_beneficiaries": 24, "pending_reviews": 4}
+  ],
+  "by_district": [
+    {"id": 4, "name": "Central", "registrations": 29, "active_beneficiaries": 25, "pending_reviews": 4},
+    {"id": 5, "name": "North", "registrations": 28, "active_beneficiaries": 25, "pending_reviews": 3},
+    {"id": 6, "name": "South", "registrations": 28, "active_beneficiaries": 25, "pending_reviews": 3}
+  ],
+  "generated_at": "2026-12-07T10:17:42.477941Z"
+}
+```
+
+The same officer token receives `403` from `GET /api/v1/dashboard/` and `404` from the Westeros dashboard. The `404` matches the response for an unknown country ID.
+
+```json
+{"error": {"code": "permission_denied", "message": "You do not have permission to perform this action."}}
+{"error": {"code": "not_found", "message": "Not found."}}
+```
+
+### Follow a registration from a country to HQ
+
+1. Obtain an access token as `essos_officer` and register an Essos beneficiary with `POST /api/v1/records/`, using a district and an active program from the Essos dashboard. Essos requires approval, so the record is `pending`.
+2. Obtain a separate token as `lep_admin` and read `GET /api/v1/dashboard/`. The totals change from 300/290/10 to 301/290/11 (registrations, active beneficiaries, pending reviews). Essos changes from 85/75/10 to 86/75/11. Westeros stays at 120/120/0 and Ulthos at 95/95/0.
+3. Read the Essos dashboard again. `recent_registrations.count` is one higher.
+
 ## Errors and request limits
 
 Every error uses the envelope `{"error": {"code", "message", "details"}}`. `details` appears only on validation errors. Each code has one fixed message.
@@ -93,12 +158,12 @@ Every error uses the envelope `{"error": {"code", "message", "details"}}`. `deta
 | `401` | `token_not_valid` | The bearer token is malformed or expired. Obtain a new token. Includes `WWW-Authenticate`. |
 | `401` | `authentication_failed` | Bad sign-in credentials, or a token for an account that can no longer sign in. Inactive and unknown accounts receive the same response. |
 | `403` | `csrf_failed` | A session-authenticated write did not send the `csrftoken` cookie value as `X-CSRFToken`. |
-| `403` | `permission_denied` | The country cannot be written with the caller's role. Unknown and unavailable target countries receive the same response. |
-| `404` | `not_found` | A requested country or record is missing or outside the caller's scope, or a requested page is unavailable. |
+| `403` | `permission_denied` | The country cannot be written with the caller's role, or a caller without the LEP administrator role requested `/api/v1/dashboard/`. Unknown and unavailable target countries receive the same response. |
+| `404` | `not_found` | A requested country, country dashboard or record is missing or outside the caller's scope, or a requested page is unavailable. |
 | `405` | `method_not_allowed` | The route does not support the requested method. |
 | `415` | `unsupported_media_type` | The request body is not `application/json`. |
 | `429` | `throttled` | The applicable rate limit was reached. Includes `Retry-After` in seconds. |
 
-The local API uses Django's in-process cache for counters. The anonymous budget is 30 requests per minute per peer IP and token obtain has an additional 5 per minute per peer IP. Authenticated requests have a 120 per minute user budget, and record creation has an additional 30 per minute user budget. Authentication and permission failures can occur before a throttle runs. The app uses the immediate peer address for IP counters. A shared cache and trusted proxy configuration are deployment work.
+The local API uses Django's in-process cache for counters. The anonymous budget is 30 requests per minute per peer IP and token obtain has an additional 5 per minute per peer IP. Authenticated requests, including dashboard reads, have a 120 per minute user budget, and record creation has an additional 30 per minute user budget. Authentication and permission failures can occur before a throttle runs. The app uses the immediate peer address for IP counters. A shared cache and trusted proxy configuration are deployment work.
 
 Swagger UI and the schema endpoint are available in debug mode when `API_DOCS_ENABLED=True`. Swagger assets are served locally and bearer authorization is cleared on reload. CI validates the generated OpenAPI schema.
