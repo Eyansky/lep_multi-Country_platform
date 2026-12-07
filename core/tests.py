@@ -39,10 +39,18 @@ class DashboardTests(TestCase):
         self.client.force_login(user)
         response = self.client.get(reverse("dashboard"))
         self.assertTemplateUsed(response, "core/dashboard.html")
-        self.assertContains(response, '<h2 class="h5">Westeros</h2>', html=True)
-        self.assertContains(response, "Country officer")
+        country_url = reverse("country-dashboard", args=[westeros.pk])
+        self.assertContains(
+            response,
+            f'<tr><th scope="row"><a href="{country_url}">Westeros</a>'
+            '<span class="d-block small fw-normal text-body-secondary">'
+            "Country officer</span></th>"
+            '<td class="text-end">0</td><td class="text-end">0</td>'
+            '<td class="text-end">0</td></tr>',
+            html=True,
+        )
         self.assertNotContains(response, "Essos")
-        self.assertNotContains(response, "Open Django admin")
+        self.assertNotContains(response, f'href="{reverse("admin:index")}"')
 
     def test_signed_in_user_without_assignments_sees_guidance(self):
         user = get_user_model().objects.create_user("viewer", is_staff=True)
