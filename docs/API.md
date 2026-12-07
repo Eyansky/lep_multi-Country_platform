@@ -24,6 +24,22 @@ Country officers and country administrators can read and register records in the
 
 The country, record and user lists return `count`, `next`, `previous`, and `results`. `count` covers the full authorized result set after filtering. `page` starts at 1 and invalid or unavailable pages return `404`. `page_size` defaults to 25, caps at 100, and falls back to 25 for invalid values. Country list results are ordered by name. Each list accepts only its documented query parameters. An unknown or misspelled parameter, such as `statuss`, returns `400` with a `details` entry for that parameter instead of an unfiltered list. A parameter sent more than once, such as `?status=active&status=pending`, also returns `400` instead of applying only one of the values.
 
+### Access by role
+
+The seeded demo gives these results for the four accounts that cover each kind of access. `mixed_role` administers Essos and is an officer in Westeros. `lep_admin` also holds a Westeros officer assignment, but its HQ role takes precedence and stays read-only. `ve_platform/tests/test_api_acceptance.py` makes these requests with real tokens and checks this table against them.
+
+| Operation | `lep_admin` | `essos_admin` | `essos_officer` | `mixed_role` |
+|---|---|---|---|---|
+| `GET /api/v1/countries/` | 200: Essos, Ulthos, Westeros | 200: Essos | 200: Essos | 200: Essos, Westeros |
+| `GET /api/v1/countries/{id}/` for Westeros | 200 | 404 | 404 | 200 |
+| `GET /api/v1/records/` | 200: 300 records | 200: 85 records | 200: 85 records | 200: 205 records |
+| `POST /api/v1/records/` | 403 in Essos | 201 in Essos | 403 in Westeros | 201 in Westeros |
+| `GET /api/v1/dashboard/` | 200 | 403 | 403 | 403 |
+| `GET /api/v1/countries/{id}/dashboard/` for Essos / Westeros | 200 / 200 | 200 / 404 | 200 / 404 | 200 / 200 |
+| `GET /api/v1/users/` | 200: 10 people | 200: 4 people | 403 | 200: 4 people |
+
+A refused registration leaves the record and audit counts unchanged.
+
 ### Record filters
 
 | Query parameter | Effect |

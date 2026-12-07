@@ -3,6 +3,7 @@
 from zoneinfo import ZoneInfo
 
 import pytest
+from django.conf import settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -63,6 +64,44 @@ ROLES = {
         "register": ("WES", 201),
     },
 }
+
+
+COUNTRY_NAMES = {"ESS": "Essos", "ULT": "Ulthos", "WES": "Westeros"}
+
+
+def directory_cell(expected):
+    status, members = expected["directory"]
+    return f"{status}: {len(members)} people" if members else str(status)
+
+
+# How docs/API.md states each expected outcome, one table row per operation.
+DOC_ROWS = (
+    (
+        "`GET /api/v1/countries/`",
+        lambda e: "200: " + ", ".join(COUNTRY_NAMES[code] for code in e["countries"]),
+    ),
+    ("`GET /api/v1/countries/{id}/` for Westeros", lambda e: str(e["westeros_detail"])),
+    ("`GET /api/v1/records/`", lambda e: f"200: {e['records']} records"),
+    (
+        "`POST /api/v1/records/`",
+        lambda e: f"{e['register'][1]} in {COUNTRY_NAMES[e['register'][0]]}",
+    ),
+    ("`GET /api/v1/dashboard/`", lambda e: str(e["hq_dashboard"])),
+    (
+        "`GET /api/v1/countries/{id}/dashboard/` for Essos / Westeros",
+        lambda e: " / ".join(str(e["country_dashboards"][c]) for c in ("ESS", "WES")),
+    ),
+    ("`GET /api/v1/users/`", directory_cell),
+)
+
+
+def documented_rows():
+    return [
+        f"| {operation} | "
+        + " | ".join(cell(expected) for expected in ROLES.values())
+        + " |"
+        for operation, cell in DOC_ROWS
+    ]
 
 
 def registration(country, reference):
@@ -168,3 +207,11 @@ def test_mixed_role_directory_hides_its_own_role_in_the_other_country(
         membership["country"]["code"]
         for membership in rows["regional_officer"]["memberships"]
     ] == ["ESS"]
+
+
+def test_api_reference_states_the_tested_outcome_for_each_role():
+    text = (settings.BASE_DIR / "docs/API.md").read_text()
+    header = "| Operation | " + " | ".join(f"`{name}`" for name in ROLES) + " |"
+    assert header in text
+    for row in documented_rows():
+        assert row in text, row

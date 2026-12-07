@@ -52,7 +52,7 @@ Shared rate-limit counters do not depend on this design.
 - The same scoped membership rows select the people, produce the count and fill each person's `memberships` list. The count is one per person, and no membership outside the caller's scope is returned or counted.
 - The `country`, `role` and `membership_active` filters must match one membership row. Matching them across different rows would let a filter for Essos officers return someone who is an Essos administrator and a Westeros officer, revealing the Westeros role. The account's own `is_active` is a separate filter.
 - Responses carry the user ID, username, display name, account activity and scoped memberships with their IDs. Membership IDs identify the assignment that a country administrator acts on. Email addresses are left out because no directory task needs them, and credentials, staff flags, groups and permissions are never serialized.
-- The list takes a fixed number of queries whatever its size: the count, the page of users and one prefetch of their scoped memberships.
+- Only the user fields in the response are loaded, so password hashes, email addresses and privilege flags are never read. The number of queries stays the same whatever the directory's size: two to load the caller's permissions, one more for a country administrator to confirm an active administrator assignment, then the count, the page of users and one prefetch of their scoped memberships. That is five queries for HQ and six for a country administrator, and the tests check these numbers.
 
 **Alternatives considered.**
 
