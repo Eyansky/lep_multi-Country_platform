@@ -10,6 +10,9 @@ class User(AbstractUser):
     comes from HQ permissions and country memberships added in later phases.
     """
 
+    # Local fixture provenance, separate from business roles and operator grants.
+    is_demo_account = models.BooleanField(default=False, editable=False)
+
     class Meta(AbstractUser.Meta):
         permissions = [("provision_platform", "Provision the platform")]
 

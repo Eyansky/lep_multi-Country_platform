@@ -56,7 +56,7 @@ Settings read their values from the process environment through small functions 
 | `DJANGO_SECRET_KEY` | development-only key | Signing key. Set a unique, secret value for any shared environment. |
 | `DJANGO_DEBUG` | `True` | `true/false`, `1/0`, `yes/no` or `on/off`. Any other value stops start-up with an error. |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated host names. Blank entries are ignored. |
-| `DEMO_PASSWORD` | generated on first demo setup | Optional password for the local `demo_user` account. The setup command preserves an existing password. |
+| `DEMO_PASSWORD` | generated for new demo users | Optional shared password for accounts created by the local demo commands. Existing passwords are preserved. |
 | `POSTGRES_PASSWORD` | none (required by Compose) | Password for the Compose PostgreSQL container. It must match the password in `DATABASE_URL`. |
 
 Further variables are documented here when the features that use them are implemented.
@@ -104,7 +104,7 @@ After migrations, create a local superuser if you need one. Run the following wi
 python manage.py seed_access_demo --operator <operator-username>
 ```
 
-The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores Westeros-only officer access and preserves the password. If the account has a direct grant or belongs to an unexpected group, the command stops before changing its access. A superuser can review those grants in Django admin.
+The command prepares Westeros, Essos and Ulthos and starts `demo_user` as a Westeros country officer. Use `DEMO_PASSWORD` or the generated password printed on first setup. Rerunning the command restores Westeros-only officer access and preserves the password. An existing account created outside the current demo commands requires explicit adoption. To adopt a confirmed legacy demo account, add `--adopt-demo-user demo_user` once. Direct permissions and unexpected group memberships block adoption.
 
 Open **Admin → Users → demo_user** as the operator. In a separate browser profile, sign in to Django admin once as `demo_user`. Keep that session open. Save each change on the user form, then refresh **Assigned countries** and the site's **Country access** page in the second profile.
 
@@ -116,9 +116,44 @@ Open **Admin → Users → demo_user** as the operator. In a separate browser pr
 | HQ reader | Add **LEP Administrators** in **Groups**. Leave both country assignments active. | Westeros, Essos and Ulthos as read-only HQ. **Country memberships** covers all three countries. |
 | No assignments | Remove **LEP Administrators** and clear **Active** for both assignments. | **Assigned countries** is empty. **Country access** says “No country assigned.” |
 
-## 4. Later implementation
+## 4. Beneficiary registration
 
-Operational records, registration and review actions, reporting and the REST API are scheduled for later phases.
+Platform operators can add districts and programs in Django admin after a country has been created. District and program names are unique within the country. The operator can rename either and can deactivate a program to prevent new registrations against it.
+
+Country administrators and officers can open **Admin → Beneficiary records → Add beneficiary record** for their assigned countries. Staff with multiple writable countries choose one before seeing its districts and active programs. Use a beneficiary reference of 3–40 letters, digits or hyphens and a registration date through today in the selected country's timezone. HQ can read the records of all active, configured countries.
+
+| Country | Result of a valid registration |
+|---|---|
+| Westeros | Active |
+| Essos | Pending |
+| Ulthos | Active after a verification reference is supplied |
+
+The registration service takes the actor from the signed-in request, derives the initial status from the country configuration, and saves one audit event with the record in the same transaction. Verification references are accepted on creation. Record detail shows whether one was provided, and audit metadata contains the initial status. Verification references may repeat because the assessment does not define a person-level uniqueness rule. Beneficiary references are unique per country.
+
+PostgreSQL checks that a record's district and program belong to its country and prevents country reassignment for all three. The registration service checks the relationships on both PostgreSQL and SQLite. Review actions, reporting, and REST endpoints follow in later phases. [Records schema and integrity decisions](docs/records.md)
+
+### Seed the operational demo
+
+Apply migrations, create a local platform operator, and run with `DJANGO_DEBUG` enabled:
+
+```bash
+python manage.py seed_demo --operator <operator-username>
+```
+
+The command creates three districts and three programs per country. A fresh demo has 120 active registrations in Westeros, 75 active and 10 pending in Essos, and 95 verified active in Ulthos. The 300 synthetic registrations are marked as historical imports. New registrations through admin are audited.
+
+| Accounts | Access |
+|---|---|
+| `lep_admin` | Read-only HQ, with a Westeros officer assignment to demonstrate HQ precedence |
+| `westeros_admin`, `essos_admin`, `ulthos_admin` | Administrator in the named country |
+| `westeros_officer`, `essos_officer`, `ulthos_officer` | Officer in the named country |
+| `regional_officer` | Officer in Westeros and Essos |
+| `mixed_role` | Officer in Westeros and administrator in Essos |
+| `demo_user` | Westeros officer at the start of the assignment walkthrough |
+
+Sign in with `DEMO_PASSWORD` or the password printed when the command creates accounts. Rerunning it restores missing fixtures and the `demo_user` starting assignment while preserving existing passwords, live records, and review history. Reruns also preserve any HQ access revocation for a recognized `lep_admin` account.
+
+To reuse accounts from an earlier demo, verify that each account is dedicated to the demo and repeat `--adopt-demo-user <username>` for each existing account in one run. Both demo commands recognize an adoption after it commits. A name collision without adoption, a conflicting live record reference, or incompatible country configuration stops the seed without committing partial changes.
 
 ## 5. Business context
 
