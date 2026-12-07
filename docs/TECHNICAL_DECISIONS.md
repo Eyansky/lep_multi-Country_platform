@@ -60,7 +60,7 @@ Shared rate-limit counters do not depend on this design.
 - *Filtering users through a join on all their memberships.* This is simpler to write, but it matches filters across different countries and can return duplicate rows, which changes the count.
 - *Including email.* Contact details would help in a real deployment, but the prototype has no messaging feature, so the field adds disclosure without a use.
 
-**Trade-offs.** Directory filtering uses subqueries on the membership table rather than a single join. This keeps scope and counts exact. It relies on the membership indexes planned for the isolation and performance work.
+**Trade-offs.** Directory filtering uses membership subqueries to keep scope and counts exact. The `(country, role)` index reduces the work for selective role filters. The query planner's choice depends on the distribution of roles. [Directory index measurement](#directory-index-measurement)
 
 ## Country operations
 
@@ -111,6 +111,48 @@ Shared rate-limit counters do not depend on this design.
 - *Logging the full exception.* More convenient to debug, but it would copy beneficiary references and possibly credentials into log storage that has weaker controls than the database.
 - *Advertising a request body limit through Django settings.* Django's limit does not cover DRF's streamed JSON parsing, so the claim would be untrue. The limit belongs at the proxy.
 
-**Trade-offs.** Throttle counters are read and written as separate cache operations, so concurrent requests can overshoot a budget slightly. Authentication and route-level permission run before the budgets, so requests refused at that point are never counted. Those refusals are cheap and reveal nothing, and the edge limits cover floods. Refusals decided inside an operation, such as a review outside the caller's countries, are counted. Two simultaneous refreshes of the same token can both succeed, because simplejwt checks and records the blacklist without a lock. The isolation and concurrency work covers that race.
+**Trade-offs.** Throttle counters are read and written as separate cache operations, so concurrent requests can overshoot a budget slightly. Authentication and route-level permission run before the budgets, so requests refused at that point are never counted. Those refusals are cheap and reveal nothing, and the edge limits cover floods. Refusals decided inside an operation, such as a review outside the caller's countries, are counted. Refresh and sign-out lock the refresh token's row, so two simultaneous uses of one refresh token cannot both succeed (see below).
 
 **Future work.** Per-account sign-in lockout with notification, refresh-token families that revoke every descendant when a spent token is replayed, machine identities for service clients, and structured logs with request IDs.
+
+## Concurrency and isolation
+
+**Context.** Tenant data must stay separate for every kind of caller and every entry point. Two people acting at once must not produce two outcomes. Tests for each feature cover each operation on its own; this section records the evidence that cuts across features and the fixes it led to.
+
+**Decision.**
+
+- Competing writes are tested on PostgreSQL with requests that start together on separate connections (the `race` fixture in `conftest.py`, used in `ve_platform/tests/test_concurrency.py`):
+  - Duplicate registrations give one `201` and one `400` duplicate-reference error.
+  - An approval racing a rejection gives one `200` and one `409`, and the record keeps the winner's decision.
+  - Two suspensions of one officer give one `200` and one `409`.
+  - Each race writes exactly one audit event, and the losing request changes nothing.
+- Refresh and sign-out lock the outstanding row on PostgreSQL before checking the blacklist again. Both refuse a token whose outstanding row is missing. A controlled test holds the row lock while a second request starts and verifies that the second request refuses the token after the first commits.
+- The seeded API matrix checks exact record and directory results across pages, including foreign-country filters and nested memberships. The admin matrix checks rendered row links and country choices. The bulk rejection test verifies the confirmation page and the committed change for a selection that includes a foreign record. Additional cases exercise deactivation, reactivation and a signed-in account with no assignments.
+- `ve_platform/tests/test_role_changes.py` changes one account's roles through the operator's user form and the officer actions. After each change, the same browser session and the same access token see it on their next request.
+- Registration dates are checked at the country's local midnight with `time-machine`, in one time zone behind UTC and one ahead of it.
+- The `(country, role)` index helps the directory count and page queries when the requested role is selective. The migration test checks the index exists and has the expected columns. [Directory index measurement](#directory-index-measurement)
+- Query counts for the API lists, reports and business admin pages are compared at two data sizes. The admin changelist budgets on PostgreSQL are 11, 9 and 8 queries for HQ and 21, 19 and 11 for an Essos administrator, in records, memberships and countries order.
+- The admin's related list filter is applied even when only one country is in scope. Django drops a filter that has a single choice, and the requested value with it, so a filter for another country listed every row in scope instead of none.
+- `scripts/rehearse` checks that both databases are empty before applying migrations in CI. It verifies the second seed, matching HTML and API totals, and the rate limit in a dedicated burst. SQLite serves as a quick look. Locking and concurrency evidence comes from PostgreSQL.
+
+**Alternatives considered.**
+
+- *Serializable transactions instead of row locks.* PostgreSQL would detect the same conflicts. But every caller would then need retry logic, and the client would see a serialization failure instead of a `409`.
+- *Race tests that wait with sleeps.* The barrier starts requests together on separate connections. The controlled row-lock tests verify what happens after a request actually reaches a lock held by another transaction.
+
+**Trade-offs.** The race tests need PostgreSQL. The barrier tests accept either winner and check the saved outcome and audit attribution. The controlled row-lock tests fix the order for the refresh, registration and review paths. Country administrators spend extra queries on checking local authority on each request.
+
+### Directory index measurement
+
+On PostgreSQL 16.16, a disposable database held 15,000 synthetic active memberships per country and two additional assignments for the caller. One run gave 600 users per country the administrator role. A second run gave it to 60. After `ANALYZE`, the Essos administrator used a bearer token to request `/api/v1/users/?country=<essos_id>&role=country_admin`. The count, first page and membership prefetch statements came from that request. Each timing is the median of five warm `EXPLAIN (ANALYZE, BUFFERS)` executions with default planner settings. The test removed the index inside a disposable transaction and rolled the removal back afterward.
+
+| Administrators per country | Endpoint query | Shared buffer hits without / with index | Median execution time without / with index |
+|---|---|---|---|
+| 600 | Count | 818 / 818 | 12.71 / 13.46 ms |
+| 600 | First page | 818 / 818 | 14.17 / 13.49 ms |
+| 60 | Count | 818 / 653 | 12.03 / 11.10 ms |
+| 60 | First page | 818 / 653 | 13.09 / 13.72 ms |
+
+PostgreSQL chose the composite index for the count and page queries in the 60-administrator fixture. Both recorded 165 fewer shared buffer hits. At 600 administrators, PostgreSQL chose the existing country foreign-key index, and both plans recorded the same buffer hits. The prefetch used 61 shared buffer hits in both fixtures with either index configuration. These measurements support retaining the composite index for selective lookups.
+
+The proposed `(user, is_active)` index did not change the active-membership query's plan or its 12 shared buffer hits for a user with two assignments. The existing unique `(user, country)` index handled that lookup, so this PR omits the extra index.

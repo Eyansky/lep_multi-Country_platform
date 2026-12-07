@@ -1,4 +1,4 @@
-# Phase 3 records schema
+# Records schema
 
 ```mermaid
 erDiagram
@@ -22,8 +22,8 @@ erDiagram
 - Each user can hold one membership per country. District names, program names, and beneficiary references are unique within a country. The record status is checked in the database, and the reviewer and review time are set together.
 - Registration validates the selected district and active program against the country on both backends. PostgreSQL also checks the district and program relationships using composite foreign keys and makes the country of a record, district, or program immutable with update triggers. Country reassignment would change who can see the record and separate it from its original audit events.
 - Live registration inserts the record and its audit event in one transaction. The audit target is recorded by object type and ID. Synthetic historical records are flagged as imported. Verification references can repeat because the brief defines no person-level uniqueness rule. The admin detail shows only whether verification was provided.
-- Indexes begin with country for status, registration date, program, and audit time. Apply the migrations with `python manage.py migrate`. The SQLite fallback uses application-level relationship validation, and PostgreSQL supplies the additional storage guarantees.
+- Indexes begin with country for status, registration date, program, and audit time. Memberships are indexed by country and role for the user directory. Apply the migrations with `python manage.py migrate`. The SQLite fallback uses application-level relationship validation, and PostgreSQL supplies the additional storage guarantees.
 
 ## AI assistance
 
-Codex assisted with significant portions of the Phase 3 implementation and hardening, including the records schema and migrations, registration service, admin forms and filters, demo commands, provenance checks, and regression tests. Codex also drafted the Phase 3 setup instructions and this schema summary.
+Codex assisted with significant portions of the records implementation and hardening, including the records schema and migrations, registration service, admin forms and filters, demo commands, provenance checks, and regression tests. Codex also drafted the records setup instructions and this schema summary.

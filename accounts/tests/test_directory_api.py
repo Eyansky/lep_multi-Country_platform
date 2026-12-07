@@ -338,6 +338,16 @@ def test_directory_query_count_is_fixed_whatever_its_size(
     assert len(directory_sql(api_client, user, role="country_officer")) == expected
 
 
+def test_migrations_install_the_directory_country_role_index():
+    with connection.cursor() as cursor:
+        indexes = connection.introspection.get_constraints(
+            cursor, CountryMembership._meta.db_table
+        )
+    index = indexes["mem_country_role_idx"]
+    assert index["index"]
+    assert index["columns"] == ["country_id", "role"]
+
+
 def test_directory_never_loads_credentials_or_privilege_columns(api_client, directory):
     for sql in directory_sql(api_client, directory.hq):
         for column in ("password", "email", "is_staff", "is_superuser"):

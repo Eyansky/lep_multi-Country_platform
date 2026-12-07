@@ -1,5 +1,19 @@
+from django.contrib import admin
+
 from .models import Country
 from .policy import scope_country_rows, writable_countries
+
+
+class ScopedRelatedFilter(admin.RelatedOnlyFieldListFilter):
+    """Offer only related rows in scope, and always apply a requested value.
+
+    Django drops a related filter that has a single choice, and with it the
+    requested value, so a lookup for another country would list every row in
+    scope. Applying it instead returns no rows.
+    """
+
+    def has_output(self):
+        return bool(self.used_parameters) or super().has_output()
 
 
 class CountryScopedAdmin:

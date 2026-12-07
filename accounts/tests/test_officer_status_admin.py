@@ -49,6 +49,21 @@ def active(*memberships):
     return [CountryMembership.objects.get(pk=m.pk).is_active for m in memberships]
 
 
+def test_a_country_filter_applies_when_one_country_is_in_scope(client, team):
+    client.force_login(team["admin"])
+    changelist = reverse(CHANGELIST)
+
+    foreign = client.get(
+        changelist, {"country__id__exact": team["essos_officer"].country_id}
+    )
+    own = client.get(changelist, {"country__id__exact": team["westeros"].pk})
+
+    assert foreign.status_code == own.status_code == 200
+    assert foreign.context["cl"].result_count == 0
+    assert own.context["cl"].result_count == 4
+    assert {row.country for row in own.context["cl"].result_list} == {team["westeros"]}
+
+
 def test_administrator_suspends_and_reactivates_officers_from_the_changelist(
     client, team
 ):

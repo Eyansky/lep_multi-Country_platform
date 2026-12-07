@@ -135,6 +135,21 @@ def registration(country, reference):
     }
 
 
+def paginated_results(api_client, url, token, count, page_size, **filters):
+    results = []
+    page_count = max(1, (count + page_size - 1) // page_size)
+    for page in range(1, page_count + 1):
+        response = api_client.get(
+            url, {**filters, "page_size": page_size, "page": page}, **token
+        )
+        assert response.status_code == 200
+        assert response.data["count"] == count
+        assert (response.data["next"] is not None) == (page < page_count)
+        assert (response.data["previous"] is not None) == (page > 1)
+        results.extend(response.data["results"])
+    return results
+
+
 def test_each_role_gets_the_documented_outcome_of_every_required_operation(
     seeded_demo, bearer, api_client, subtests
 ):
@@ -162,9 +177,24 @@ def test_each_role_gets_the_documented_outcome_of_every_required_operation(
             assert response.status_code == expected["westeros_detail"]
 
         with check(username, "list records"):
-            response = api_client.get(reverse("api_v1:record-list"), **token)
-            assert response.status_code == 200
-            assert response.data["count"] == expected["records"]
+            url = reverse("api_v1:record-list")
+            visible = BeneficiaryRecord.objects.filter(
+                country__code__in=expected["countries"]
+            ).order_by("-registration_date", "-pk")
+            rows = paginated_results(api_client, url, token, expected["records"], 50)
+            assert [(row["id"], row["country"]["code"]) for row in rows] == list(
+                visible.values_list("pk", "country__code")
+            )
+            for code in ("ESS", "ULT"):
+                ids = list(
+                    visible.filter(country__code=code).values_list("pk", flat=True)
+                )
+                rows = paginated_results(
+                    api_client, url, token, len(ids), 50, country=seeded_demo[code].pk
+                )
+                assert [(row["id"], row["country"]["code"]) for row in rows] == [
+                    (record_id, code) for record_id in ids
+                ]
 
         with check(username, "HQ dashboard"):
             response = api_client.get(reverse("api_v1:dashboard"), **token)
@@ -180,16 +210,48 @@ def test_each_role_gets_the_documented_outcome_of_every_required_operation(
 
         with check(username, "user directory"):
             status, members = expected["directory"]
-            response = api_client.get(reverse("api_v1:user-directory"), **token)
-            assert response.status_code == status
-            if members is not None:
-                results = response.data["results"]
-                assert [row["username"] for row in results] == members
-                assert {
-                    membership["country"]["code"]
-                    for row in results
-                    for membership in row["memberships"]
-                } <= set(expected["countries"])
+            url = reverse("api_v1:user-directory")
+            if members is None:
+                assert api_client.get(url, **token).status_code == status
+                continue
+
+            directory_countries = (
+                expected["countries"] if username == "lep_admin" else ["ESS"]
+            )
+            assignments = CountryMembership.objects.filter(
+                user__username__in=members, country__code__in=directory_countries
+            ).order_by("country__name", "pk")
+            user_ids = dict(
+                User.objects.filter(username__in=members).values_list("username", "pk")
+            )
+            membership_ids = {member: [] for member in members}
+            for member, pk, code in assignments.values_list(
+                "user__username", "pk", "country__code"
+            ):
+                membership_ids[member].append((pk, code))
+
+            queries = [({}, members)]
+            for code in ("ESS", "ULT"):
+                matching = [
+                    member
+                    for member in members
+                    if any(
+                        country_code == code
+                        for _, country_code in membership_ids[member]
+                    )
+                ]
+                queries.append(({"country": seeded_demo[code].pk}, matching))
+            for filters, matching in queries:
+                results = paginated_results(
+                    api_client, url, token, len(matching), 2, **filters
+                )
+                assert [(row["username"], row["id"]) for row in results] == [
+                    (member, user_ids[member]) for member in matching
+                ]
+                for row in results:
+                    assert [
+                        (m["id"], m["country"]["code"]) for m in row["memberships"]
+                    ] == (membership_ids[row["username"]])
 
     # Writes run after the reads, so every read above sees the seeded data.
     for username, expected in ROLES.items():
@@ -214,8 +276,8 @@ def test_each_role_gets_the_documented_outcome_of_every_required_operation(
     # Each role tries to approve its own pending Essos record.
     pending = BeneficiaryRecord.objects.filter(
         country=seeded_demo["ESS"], status=BeneficiaryRecord.Status.PENDING
-    ).order_by("pk")
-    for (username, expected), record in zip(ROLES.items(), pending, strict=False):
+    ).order_by("pk")[: len(ROLES)]
+    for (username, expected), record in zip(ROLES.items(), pending, strict=True):
         with check(username, "approve a record"):
             audits = AuditEvent.objects.count()
             response = api_client.post(
