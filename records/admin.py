@@ -7,6 +7,7 @@ from django.urls import path, reverse
 from django.utils.translation import ngettext
 
 from accounts.admin_access import OperatorOnlyAdmin
+from core.admin import apply_to_selected
 from core.exceptions import InvalidTransition
 from countries.admin_access import CountryScopedAdmin
 from countries.policy import visible_countries, writable_countries
@@ -209,46 +210,35 @@ class BeneficiaryRecordAdmin(CountryScopedAdmin, admin.ModelAdmin):
         )
 
     def review_selected(self, request, queryset, decision):
-        reviewed = skipped = 0
-        # Each record is reviewed in its own locked transaction. Records the
-        # caller may only view, or that are no longer pending, are skipped.
-        for record_id in queryset.values_list("pk", flat=True):
-            try:
-                review_record(
-                    actor=request.user, record_id=record_id, decision=decision
-                )
-            except (
+        def reviewed(count):
+            return ngettext(
+                "%(verb)s %(count)d record.", "%(verb)s %(count)d records.", count
+            ) % {"verb": REVIEWED[decision], "count": count}
+
+        def skipped(count):
+            return ngettext(
+                "Skipped %(count)d record that is not pending or not in a "
+                "country you administer.",
+                "Skipped %(count)d records that are not pending or not in a "
+                "country you administer.",
+                count,
+            ) % {"count": count}
+
+        apply_to_selected(
+            self,
+            request,
+            queryset,
+            lambda record_id: review_record(
+                actor=request.user, record_id=record_id, decision=decision
+            ),
+            refusals=(
                 BeneficiaryRecord.DoesNotExist,
                 PermissionDenied,
                 InvalidTransition,
-            ):
-                skipped += 1
-            else:
-                reviewed += 1
-        if reviewed:
-            self.message_user(
-                request,
-                ngettext(
-                    "%(verb)s %(count)d record.",
-                    "%(verb)s %(count)d records.",
-                    reviewed,
-                )
-                % {"verb": REVIEWED[decision], "count": reviewed},
-                messages.SUCCESS,
-            )
-        if skipped:
-            self.message_user(
-                request,
-                ngettext(
-                    "Skipped %(count)d record that is not pending or not in a "
-                    "country you administer.",
-                    "Skipped %(count)d records that are not pending or not in a "
-                    "country you administer.",
-                    skipped,
-                )
-                % {"count": skipped},
-                messages.WARNING,
-            )
+            ),
+            done_message=reviewed,
+            skipped_message=skipped,
+        )
 
     @admin.action(
         description="Approve selected pending records", permissions=("review",)
