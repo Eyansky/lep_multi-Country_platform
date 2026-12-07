@@ -217,7 +217,9 @@ def test_record_api_returns_neutral_validation_errors(
 
 def test_record_api_uses_browser_session_and_csrf(api_client, officer, payload):
     url = reverse("api_v1:record-list")
-    assert api_client.get(url).status_code == 401
+    anonymous = api_client.get(url)
+    assert anonymous.status_code == 401
+    assert anonymous.data["error"]["code"] == "not_authenticated"
     assert api_client.post(url, payload, format="json").status_code == 401
     assert api_client.get(reverse("api_v1:record-detail", args=[1])).status_code == 401
 
@@ -232,6 +234,7 @@ def test_record_api_uses_browser_session_and_csrf(api_client, officer, payload):
     assert api_client.get(url).status_code == 200
     denied = api_client.post(url, payload, format="json")
     assert denied.status_code == 403
+    assert denied.data["error"]["code"] == "csrf_failed"
     assert not BeneficiaryRecord.objects.exists()
     assert not AuditEvent.objects.exists()
     created = api_client.post(

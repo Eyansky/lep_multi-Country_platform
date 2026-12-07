@@ -83,14 +83,21 @@ Use `lep_admin` to obtain a separate access token and GET `/api/v1/records/{id}/
 
 ## Errors and request limits
 
-| Status | Meaning |
-|---|---|
-| `400` | Malformed JSON or invalid input. Validation responses include an `error.details` mapping from field names to message lists. Duplicate beneficiary references return a field error. |
-| `401` | Missing, invalid or expired credentials. Includes `WWW-Authenticate`. |
-| `403` | The country cannot be written with the caller's role, or a session write failed CSRF validation. Unknown and unavailable target countries receive the same response. |
-| `404` | A requested country or record is missing or outside the caller's scope, or a requested page is unavailable. |
-| `405` | The route does not support the requested method. |
-| `429` | The applicable rate limit was reached. Includes `Retry-After` in seconds. |
+Every error uses the envelope `{"error": {"code", "message", "details"}}`. `details` appears only on validation errors. Each code has one fixed message.
+
+| Status | `error.code` | Meaning |
+|---|---|---|
+| `400` | `validation_error` | Invalid input. `details` maps field names to message lists. Duplicate beneficiary references return a field error. |
+| `400` | `bad_request` | The body is not valid JSON. |
+| `401` | `not_authenticated` | No credentials were sent. Includes `WWW-Authenticate`. |
+| `401` | `token_not_valid` | The bearer token is malformed or expired. Obtain a new token. Includes `WWW-Authenticate`. |
+| `401` | `authentication_failed` | Bad sign-in credentials, or a token for an account that can no longer sign in. Inactive and unknown accounts receive the same response. |
+| `403` | `csrf_failed` | A session-authenticated write did not send the `csrftoken` cookie value as `X-CSRFToken`. |
+| `403` | `permission_denied` | The country cannot be written with the caller's role. Unknown and unavailable target countries receive the same response. |
+| `404` | `not_found` | A requested country or record is missing or outside the caller's scope, or a requested page is unavailable. |
+| `405` | `method_not_allowed` | The route does not support the requested method. |
+| `415` | `unsupported_media_type` | The request body is not `application/json`. |
+| `429` | `throttled` | The applicable rate limit was reached. Includes `Retry-After` in seconds. |
 
 The local API uses Django's in-process cache for counters. The anonymous budget is 30 requests per minute per peer IP and token obtain has an additional 5 per minute per peer IP. Authenticated requests have a 120 per minute user budget, and record creation has an additional 30 per minute user budget. Authentication and permission failures can occur before a throttle runs. The app uses the immediate peer address for IP counters. A shared cache and trusted proxy configuration are deployment work.
 

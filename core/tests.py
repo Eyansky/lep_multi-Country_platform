@@ -150,6 +150,39 @@ def test_token_request_errors_use_the_api_envelope(api_client):
     assert "POST" in method["Allow"]
 
 
+@pytest.mark.django_db
+def test_bearer_errors_separate_missing_and_invalid_tokens_only(api_client):
+    url = reverse("api_v1:country-list")
+    missing = api_client.get(url)
+    api_client.credentials(HTTP_AUTHORIZATION="Bearer not-a-token")
+    malformed = api_client.get(url)
+
+    assert missing.status_code == malformed.status_code == 401
+    assert missing.data["error"]["code"] == "not_authenticated"
+    assert malformed.data["error"]["code"] == "token_not_valid"
+    for response in (missing, malformed):
+        assert response["WWW-Authenticate"].startswith("Bearer ")
+
+    disabled = User.objects.create_user("disabled", is_active=False)
+    removed = User.objects.create_user("removed")
+    removed_token = str(AccessToken.for_user(removed))
+    removed.delete()
+    responses = []
+    for token in (str(AccessToken.for_user(disabled)), removed_token):
+        api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        responses.append(api_client.get(url))
+
+    # Inactive and deleted accounts must not be distinguishable.
+    for response in responses:
+        assert response.status_code == 401
+        assert response.data == {
+            "error": {
+                "code": "authentication_failed",
+                "message": "Valid authentication credentials are required.",
+            }
+        }
+
+
 def test_unexpected_errors_are_left_to_django():
     assert api_exception_handler(RuntimeError("internal"), {}) is None
 

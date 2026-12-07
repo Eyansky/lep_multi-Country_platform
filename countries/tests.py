@@ -145,7 +145,10 @@ def test_country_api_rejects_expired_access_tokens(api_client):
     api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
     response = api_client.get(reverse("api_v1:country-list"))
     assert response.status_code == 401
-    assert response.data["error"]["code"] == "authentication_failed"
+    assert response.data["error"] == {
+        "code": "token_not_valid",
+        "message": "The access token is invalid or expired.",
+    }
 
 
 class CountryPolicyTests(TestCase):
