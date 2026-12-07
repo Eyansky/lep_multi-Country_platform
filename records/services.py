@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from accounts.services import lock_active_user
 from core.exceptions import InvalidTransition
-from countries.models import CountryConfig
+from countries.models import Country, CountryConfig
 from countries.policy import visible_countries, writable_countries
 
 from .models import (
@@ -190,14 +190,21 @@ def review_record(*, actor, record_id, decision, note=""):
     actor = lock_active_user(actor)
     if type(record_id) is not int:
         raise BeneficiaryRecord.DoesNotExist
-
-    # Lock the record row alone. A join to the nullable reviewer cannot be
-    # locked, and the review must not wait on unrelated rows.
-    record = (
-        BeneficiaryRecord.objects.select_for_update(of=("self",))
-        .filter(pk=record_id, country__in=visible_countries(actor))
-        .first()
+    visible = BeneficiaryRecord.objects.filter(
+        pk=record_id, country__in=visible_countries(actor)
     )
+    # A record's country never changes, so it can be read before locking.
+    country_id = visible.values_list("country_id", flat=True).first()
+    if country_id is None:
+        raise BeneficiaryRecord.DoesNotExist
+
+    # Wait for any country or configuration edit in progress, as registration
+    # does. NO KEY UPDATE still lets registrations check their country keys.
+    Country.objects.select_for_update(no_key=True).filter(pk=country_id).first()
+    # Lock the record row alone. A join to the nullable reviewer cannot be
+    # locked, and the review must not wait on unrelated rows. Scope is checked
+    # again, now that any country change has committed.
+    record = visible.select_for_update(of=("self",)).first()
     if record is None:
         raise BeneficiaryRecord.DoesNotExist
     if (

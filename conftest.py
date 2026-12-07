@@ -1,3 +1,4 @@
+import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
@@ -94,12 +95,14 @@ def run_during_row_lock():
     if connection.vendor != "postgresql":
         pytest.skip("Requires PostgreSQL row locks.")
 
+    row_lock = re.compile(r"FOR (NO KEY )?UPDATE")
+
     def run(row, operation, before_commit):
         model = type(row)
         waiting = Event()
 
         def observe_lock(execute, sql, params, many, context):
-            if "FOR UPDATE" in sql and f'FROM "{model._meta.db_table}"' in sql:
+            if row_lock.search(sql) and f'FROM "{model._meta.db_table}"' in sql:
                 waiting.set()
             return execute(sql, params, many, context)
 

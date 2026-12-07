@@ -272,3 +272,24 @@ def test_review_observes_a_demotion_made_while_it_waits(review, run_during_row_l
             demote,
         )
     assert_unchanged(record)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_review_waits_for_a_country_deactivation_in_progress(
+    review, run_during_row_lock
+):
+    record, country = review["record"], review["country"]
+
+    def deactivate():
+        country.is_active = False
+        country.save(update_fields=("is_active",))
+
+    with pytest.raises(BeneficiaryRecord.DoesNotExist):
+        run_during_row_lock(
+            country,
+            lambda: review_record(
+                actor=review["admin"], record_id=record.pk, decision="approve"
+            ),
+            deactivate,
+        )
+    assert_unchanged(record)
