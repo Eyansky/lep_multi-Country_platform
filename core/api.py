@@ -122,6 +122,10 @@ class RecordWriteRateThrottle(UserRateThrottle):
     scope = "records_write"
 
 
+class DashboardRateThrottle(UserRateThrottle):
+    scope = "dashboard"
+
+
 class RouteThrottleMixin:
     """Add a route's own budgets on top of the global anonymous and user ones.
 

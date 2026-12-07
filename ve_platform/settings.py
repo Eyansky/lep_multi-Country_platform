@@ -115,6 +115,7 @@ REST_FRAMEWORK = {
         "user": "120/minute",
         "auth": "5/minute",
         "records_write": "30/minute",
+        "dashboard": "60/minute",
     },
     "NUM_PROXIES": 0,
     "EXCEPTION_HANDLER": "core.api.api_exception_handler",
